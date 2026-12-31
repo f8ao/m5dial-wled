@@ -14,7 +14,7 @@
 
 /* Memory */
 #define LV_MEM_CUSTOM 0
-#define LV_MEM_SIZE (64 * 1024U)  /* 64KB */
+#define LV_MEM_SIZE (32 * 1024U)  /* 32KB */
 
 /* HAL */
 #define LV_TICK_CUSTOM 1
