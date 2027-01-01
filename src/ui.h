@@ -10,7 +10,7 @@ void ui_set_brightness(int value);
 void ui_set_arc_color(uint8_t r, uint8_t g, uint8_t b);
 void ui_set_touch(int x, int y, bool pressed);
 void ui_set_wifi_status(const char *message);
-void ui_set_wifi_connected(bool connected);
+void ui_show_wifi_connected();
 void ui_set_device_status(const char *message);
 
 ui_screen_t ui_current_screen();

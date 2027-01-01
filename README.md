@@ -60,8 +60,8 @@ The initial Wi-Fi connection wait is up to 3 seconds. When the Wi-Fi status
 shows **“WiFi Reconnecting…”** or **“Wi-Fi error”**, the dial requests a
 reconnect immediately, then every 3 seconds while disconnected. When Wi-Fi
 returns, it scans for WLED devices automatically while also trying the saved
-device connection. The device screen shows **“WiFi Connected”** below its title
-while Wi-Fi is connected.
+On Wi-Fi recovery, the device screen briefly shows a dim **“WiFi Connected”**
+message for one second.
 Turn the dial to choose a device, then press it or tap **Connect**. The controls
 open after the connection is saved. Tap **Scan** to search again without
 connecting, or **Back** to return to the controls. If a scan is in progress,

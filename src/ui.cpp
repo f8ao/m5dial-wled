@@ -42,7 +42,7 @@ static lv_obj_t *presets_screen;
 static lv_obj_t *effects_screen;
 static lv_obj_t *devices_screen;
 static lv_obj_t *device_labels[5];
-static lv_obj_t *device_wifi_connected;
+static lv_obj_t *wifi_connected_notice;
 static lv_obj_t *device_status;
 static lv_obj_t *device_connected;
 static lv_obj_t *device_highlight;
@@ -62,6 +62,9 @@ static lv_obj_t *wifi_status_label;
 static bool wifi_status_visible = false;
 static bool wifi_status_layout_devices = false;
 static bool device_status_hidden = false;
+static bool wifi_connected_notice_visible = false;
+static uint32_t wifi_connected_notice_started_ms = 0;
+static const uint32_t WIFI_CONNECTED_NOTICE_MS = 1000;
 
 /* --- Color screen widgets --- */
 static lv_obj_t *color_canvas;
@@ -624,12 +627,12 @@ static void build_devices_screen() {
     lv_obj_set_size(device_back_btn, 58, 30);
     lv_obj_align(device_back_btn, LV_ALIGN_BOTTOM_MID, -60, -30);
 
-    device_wifi_connected = lv_label_create(devices_screen);
-    lv_label_set_text(device_wifi_connected, "WiFi Connected");
-    lv_obj_set_style_text_font(device_wifi_connected, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(device_wifi_connected, lv_color_hex(0x55D68B), 0);
-    lv_obj_align(device_wifi_connected, LV_ALIGN_TOP_MID, 0, 40);
-    lv_obj_add_flag(device_wifi_connected, LV_OBJ_FLAG_HIDDEN);
+    wifi_connected_notice = lv_label_create(devices_screen);
+    lv_label_set_text(wifi_connected_notice, "WiFi Connected");
+    lv_obj_set_style_text_font(wifi_connected_notice, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(wifi_connected_notice, lv_color_hex(0x777777), 0);
+    lv_obj_align(wifi_connected_notice, LV_ALIGN_TOP_MID, 0, 40);
+    lv_obj_add_flag(wifi_connected_notice, LV_OBJ_FLAG_HIDDEN);
 
     const char *button_names[] = { "Scan", "Connect" };
     for (int i = 0; i < 2; i++) {
@@ -734,11 +737,10 @@ void ui_set_wifi_status(const char *message) {
     }
 }
 
-void ui_set_wifi_connected(bool connected) {
-    if (connected)
-        lv_obj_clear_flag(device_wifi_connected, LV_OBJ_FLAG_HIDDEN);
-    else
-        lv_obj_add_flag(device_wifi_connected, LV_OBJ_FLAG_HIDDEN);
+void ui_show_wifi_connected() {
+    lv_obj_clear_flag(wifi_connected_notice, LV_OBJ_FLAG_HIDDEN);
+    wifi_connected_notice_started_ms = millis();
+    wifi_connected_notice_visible = true;
 }
 
 void ui_set_device_status(const char *message) {
@@ -770,6 +772,11 @@ void ui_update() {
     static int displayed_preset_count = -1;
     static int displayed_connected_device = -1;
     static bool displayed_device_connected = false;
+    if (wifi_connected_notice_visible &&
+        millis() - wifi_connected_notice_started_ms >= WIFI_CONNECTED_NOTICE_MS) {
+        lv_obj_add_flag(wifi_connected_notice, LV_OBJ_FLAG_HIDDEN);
+        wifi_connected_notice_visible = false;
+    }
     update_wifi_status_layout();
     if (lv_scr_act() == devices_screen) {
         uint32_t previous_revision = device_results.revision;

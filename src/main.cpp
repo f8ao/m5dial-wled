@@ -83,9 +83,9 @@ static void check_wifi() {
         }
         if (display_status == 0) {
             ui_set_wifi_status(nullptr);
-            ui_set_wifi_connected(true);
             Serial.println("[WiFi] Connected");
             if (previous_status > 0) {
+                ui_show_wifi_connected();
                 startup_connecting = false;
                 wifi_recovery_pending = wled_recheck_after_wifi();
                 wifi_recovery_started_ms = now;
@@ -93,13 +93,11 @@ static void check_wifi() {
             }
         } else if (display_status == 1) {
             wifi_recovery_pending = false;
-            ui_set_wifi_connected(false);
             ui_set_wifi_status("WiFi Reconnecting...");
             Serial.println("[WiFi] Disconnected; reconnecting");
             request_wifi_reconnect(now);
         } else {
             wifi_recovery_pending = false;
-            ui_set_wifi_connected(false);
             ui_set_wifi_status("Wi-Fi Connection Error");
             Serial.printf("[WiFi] Connection error: %d\n", (int)status);
             request_wifi_reconnect(now);
