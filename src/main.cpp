@@ -114,8 +114,13 @@ static void check_wifi() {
 }
 
 static void check_main_connection_alert() {
+    static bool was_wled_connected = false;
     bool wifi_connected = WiFi.status() == WL_CONNECTED;
     bool device_connected = wled_connected();
+    if (device_connected && !was_wled_connected)
+        beep_alert();
+    was_wled_connected = device_connected;
+
     if (wifi_connected && device_connected) {
         connection_alerted = false;
         return;
