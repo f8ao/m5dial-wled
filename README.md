@@ -56,6 +56,7 @@ any ongoing scan finishes). If there is no saved device or it
 isn't connected immediately, the dial scans for WLED devices advertising
 `_wled._tcp` over mDNS. Opening the device list starts a scan when there are
 no cached results; tap **Scan** to search again.
+Each mDNS scan waits up to 5 seconds for WLED devices to respond.
 The initial Wi-Fi connection wait is up to 3 seconds. When the Wi-Fi status
 shows **“WiFi Reconnecting…”** or **“Wi-Fi error”**, the dial requests a
 reconnect immediately, then every 3 seconds while disconnected. When Wi-Fi

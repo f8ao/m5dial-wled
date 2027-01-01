@@ -1,7 +1,6 @@
 #include <Arduino.h>
 #include <M5Dial.h>
 #include <WiFi.h>
-#include <math.h>
 #include "ui.h"
 #include "wled.h"
 

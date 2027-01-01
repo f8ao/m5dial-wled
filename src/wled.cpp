@@ -119,7 +119,7 @@ static void scan_devices() {
         mdns_started = true;
     }
     mdns_result_t *found = nullptr;
-    esp_err_t error = mdns_query_ptr("_wled", "_tcp", 3000, WLED_MAX_DEVICES, &found);
+    esp_err_t error = mdns_query_ptr("_wled", "_tcp", 5000, WLED_MAX_DEVICES, &found);
     if (error != ESP_OK) {
         Serial.printf("[WLED] mDNS query failed: %s\n", esp_err_to_name(error));
         if (found) mdns_query_results_free(found);

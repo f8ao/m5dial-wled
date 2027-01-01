@@ -1,7 +1,6 @@
 #include "ui.h"
 #include "wled.h"
 #include <M5Dial.h>
-#include <math.h>
 
 static lv_disp_draw_buf_t draw_buf;
 static lv_color_t buf[240 * 20];
