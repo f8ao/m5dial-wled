@@ -34,6 +34,8 @@ static bool     display_sleeping   = false;
 static const uint32_t SLEEP_MS     = 60000;  // 1 minute
 static bool     prev_pressed       = false;  // file-scope so sleep block can sync it
 static bool     startup_connecting = false;
+static uint32_t startup_started_ms = 0;
+static const uint32_t STARTUP_CONNECT_TIMEOUT_MS = 10000;
 static const uint32_t WIFI_RECOVERY_TIMEOUT_MS = 10000;
 static const uint32_t WIFI_RECONNECT_INTERVAL_MS = 3000;
 static const uint32_t WIFI_CHECK_INTERVAL_MS = 5000;
@@ -85,10 +87,11 @@ static void check_wifi() {
             Serial.println("[WiFi] Connected");
             if (previous_status > 0) {
                 ui_show_wifi_connected();
-                startup_connecting = false;
-                wifi_recovery_pending = wled_recheck_after_wifi();
-                wifi_recovery_started_ms = now;
-                ui_scan_devices();
+                if (!startup_connecting) {
+                    wifi_recovery_pending = wled_recheck_after_wifi();
+                    wifi_recovery_started_ms = now;
+                    ui_scan_devices();
+                }
             }
         } else if (display_status == 1) {
             wifi_recovery_pending = false;
@@ -193,6 +196,7 @@ void setup() {
     ui_init();
     ui_set_brightness(brightness);
     startup_connecting = wled_init();
+    startup_started_ms = millis();
     ui_set_device_status(startup_connecting ? "Connecting..." : "Scanning...");
     if (!startup_connecting)
         ui_scan_devices();
@@ -397,10 +401,10 @@ void loop() {
     if (startup_connecting) {
         if (ui_current_screen() != UI_SCREEN_DEVICES) {
             startup_connecting = false;
-        } else if (wled_connected()) {
+        } else if (WiFi.status() == WL_CONNECTED && wled_connected()) {
             startup_connecting = false;
             schedule_main_screen_after_connection();
-        } else {
+        } else if (millis() - startup_started_ms >= STARTUP_CONNECT_TIMEOUT_MS) {
             startup_connecting = false;
             ui_scan_devices();
         }

@@ -579,8 +579,11 @@ static int connected_device_index() {
 static void refresh_device_labels() {
     char connected_name[64];
     bool connected = wled_get_connected_device_name(connected_name, sizeof(connected_name));
+    bool selecting = device_results.state == WLED_SCAN_SELECTING;
+    int status_spacing = selecting ? DEVICE_ROW_HEIGHT : 0;
     if (connected) {
         lv_label_set_text_fmt(device_connected, "Connected: %s", connected_name);
+        lv_obj_align(device_connected, LV_ALIGN_TOP_MID, 0, DEVICE_ROW_Y + status_spacing);
         lv_obj_clear_flag(device_connected, LV_OBJ_FLAG_HIDDEN);
     } else {
         lv_obj_add_flag(device_connected, LV_OBJ_FLAG_HIDDEN);
@@ -592,8 +595,8 @@ static void refresh_device_labels() {
                        ? "" : device_results.message;
     ui_set_device_status(status);
 
-    int visible_rows = connected ? 4 : 5;
-    int row_y = DEVICE_ROW_Y + (connected ? DEVICE_ROW_HEIGHT : 0);
+    int visible_rows = 5 - (connected ? 1 : 0) - (selecting ? 1 : 0);
+    int row_y = DEVICE_ROW_Y + status_spacing + (connected ? DEVICE_ROW_HEIGHT : 0);
     int start = 0;
     int selected_row = 0;
     if (device_results.count > 0) {

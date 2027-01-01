@@ -28,6 +28,8 @@ static char active_device_name[64] = {};
 static uint16_t active_port = 80;
 static const uint8_t WIFI_CONNECT_ATTEMPTS = 6;
 static const uint32_t WIFI_CONNECT_RETRY_INTERVAL_MS = 500;
+static const uint32_t DISCOVERY_TIMEOUT_MS = 10000;
+static const uint32_t DISCOVERY_RESOLVE_TIMEOUT_MS = 2000;
 
 static void set_scan_state(wled_scan_state_t state, const char *message) {
     portENTER_CRITICAL(&data_lock);
@@ -101,6 +103,77 @@ bool wled_wifi_recheck_succeeded() {
     return connected;
 }
 
+static bool resolve_wled_service(const mdns_result_t *item, wled_device_t &device) {
+    mdns_result_t *resolved = nullptr;
+    const mdns_result_t *details = item;
+    const mdns_ip_addr_t *item_addr = item->addr;
+    while (item_addr && item_addr->addr.type != MDNS_IP_PROTOCOL_V4) item_addr = item_addr->next;
+    if ((!item->port || (!item_addr && (!item->hostname || !item->hostname[0]))) &&
+        item->instance_name && item->instance_name[0]) {
+        esp_err_t error = mdns_query_srv(item->instance_name, "_wled", "_tcp",
+                                         DISCOVERY_RESOLVE_TIMEOUT_MS, &resolved);
+        if (error == ESP_OK && resolved)
+            details = resolved;
+        else
+            Serial.printf("[WLED] Could not resolve service %s (%s)\n",
+                          item->instance_name, esp_err_to_name(error));
+    }
+
+    uint16_t port = details->port ? details->port : item->port;
+    const char *hostname = details->hostname && details->hostname[0] ? details->hostname : item->hostname;
+    const mdns_ip_addr_t *addr = details->addr;
+    while (addr && addr->addr.type != MDNS_IP_PROTOCOL_V4) addr = addr->next;
+    if (!addr) addr = item_addr;
+    esp_ip4_addr_t ip = {};
+    if (addr) {
+        ip = addr->addr.u_addr.ip4;
+    } else if (hostname && hostname[0]) {
+        esp_err_t error = mdns_query_a(hostname, DISCOVERY_RESOLVE_TIMEOUT_MS, &ip);
+        if (error != ESP_OK)
+            Serial.printf("[WLED] Could not resolve host %s (%s)\n", hostname, esp_err_to_name(error));
+    }
+
+    bool valid = port != 0 && ip.addr != 0;
+    if (valid) {
+        String address = IPAddress(ip.addr).toString();
+        const char *name = item->instance_name && item->instance_name[0] ? item->instance_name
+                         : hostname && hostname[0] ? hostname : address.c_str();
+        strlcpy(device.name, name, sizeof(device.name));
+        strlcpy(device.address, address.c_str(), sizeof(device.address));
+        device.port = port;
+    } else {
+        Serial.printf("[WLED] Skipping unresolved service %s\n",
+                      item->instance_name ? item->instance_name : "(unnamed)");
+    }
+    if (resolved) mdns_query_results_free(resolved);
+    return valid;
+}
+
+static bool scan_wled_services(wled_scan_result_t &result) {
+    mdns_result_t *found = nullptr;
+    esp_err_t error = mdns_query_ptr("_wled", "_tcp", DISCOVERY_TIMEOUT_MS, WLED_MAX_DEVICES, &found);
+    if (error != ESP_OK) {
+        Serial.printf("[WLED] mDNS query failed: %s\n", esp_err_to_name(error));
+        if (found) mdns_query_results_free(found);
+        return false;
+    }
+
+    for (mdns_result_t *item = found; item && result.count < WLED_MAX_DEVICES &&
+         WiFi.status() == WL_CONNECTED; item = item->next) {
+        wled_device_t device = {};
+        if (!resolve_wled_service(item, device)) continue;
+        bool duplicate = false;
+        for (int j = 0; j < result.count; j++)
+            if (strcmp(device.address, result.devices[j].address) == 0 &&
+                device.port == result.devices[j].port)
+                duplicate = true;
+        if (duplicate) continue;
+        result.devices[result.count++] = device;
+    }
+    if (found) mdns_query_results_free(found);
+    return true;
+}
+
 static void scan_devices() {
     if (WiFi.status() != WL_CONNECTED) {
         set_scan_state(WLED_SCAN_WIFI_DISCONNECTED, "Wi-Fi disconnected");
@@ -118,42 +191,16 @@ static void scan_devices() {
         }
         mdns_started = true;
     }
-    mdns_result_t *found = nullptr;
-    esp_err_t error = mdns_query_ptr("_wled", "_tcp", 5000, WLED_MAX_DEVICES, &found);
-    if (error != ESP_OK) {
-        Serial.printf("[WLED] mDNS query failed: %s\n", esp_err_to_name(error));
-        if (found) mdns_query_results_free(found);
-        if (WiFi.status() != WL_CONNECTED)
-            set_scan_state(WLED_SCAN_WIFI_DISCONNECTED, "Wi-Fi disconnected");
-        else
-            set_scan_state(WLED_SCAN_ERROR, "Discovery failed");
-        return;
-    }
+    wled_scan_result_t result = {};
+    bool query_ok = scan_wled_services(result);
     if (WiFi.status() != WL_CONNECTED) {
-        if (found) mdns_query_results_free(found);
         set_scan_state(WLED_SCAN_WIFI_DISCONNECTED, "Wi-Fi disconnected");
         return;
     }
-    wled_scan_result_t result = {};
-    for (mdns_result_t *item = found; item && result.count < WLED_MAX_DEVICES; item = item->next) {
-        mdns_ip_addr_t *addr = item->addr;
-        while (addr && addr->addr.type != MDNS_IP_PROTOCOL_V4) addr = addr->next;
-        IPAddress ip = addr ? IPAddress(addr->addr.u_addr.ip4.addr) : IPAddress(0, 0, 0, 0);
-        uint16_t port = item->port;
-        if (ip == IPAddress(0, 0, 0, 0) || port == 0) continue;
-        String address = ip.toString();
-        bool duplicate = false;
-        for (int j = 0; j < result.count; j++)
-            if (address == result.devices[j].address && port == result.devices[j].port)
-                duplicate = true;
-        if (duplicate) continue;
-        wled_device_t &device = result.devices[result.count++];
-        strlcpy(device.name, item->hostname && item->hostname[0] ? item->hostname : address.c_str(),
-                sizeof(device.name));
-        strlcpy(device.address, address.c_str(), sizeof(device.address));
-        device.port = port;
+    if (!query_ok) {
+        set_scan_state(WLED_SCAN_ERROR, "Discovery failed");
+        return;
     }
-    if (found) mdns_query_results_free(found);
     portENTER_CRITICAL(&data_lock);
     scan_result.count = result.count;
     memcpy(scan_result.devices, result.devices, sizeof(result.devices));
