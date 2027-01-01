@@ -4,6 +4,8 @@
 #include <WiFi.h>
 #include <WebSocketsClient.h>
 #include <HTTPClient.h>
+#include <ESPmDNS.h>
+#include <Preferences.h>
 
 static WebSocketsClient ws;
 static volatile bool ws_connected    = false;
@@ -12,6 +14,153 @@ static volatile bool pending_toggle  = false;
 static char          pending_raw[128] = {0};
 static volatile bool has_pending_raw  = false;
 static TaskHandle_t  wled_task_handle = NULL;
+static portMUX_TYPE data_lock = portMUX_INITIALIZER_UNLOCKED;
+static wled_scan_result_t scan_result = {};
+static bool scan_requested = false;
+static bool select_requested = false;
+static bool wifi_recheck_requested = false;
+static bool wifi_recheck_waiting = false;
+static bool wifi_recheck_connected = false;
+static bool wifi_recheck_reload = false;
+static wled_device_t selected_device = {};
+static char active_host[128] = {};
+static uint16_t active_port = 80;
+
+static void set_scan_state(wled_scan_state_t state, const char *message) {
+    portENTER_CRITICAL(&data_lock);
+    scan_result.state = state;
+    strlcpy(scan_result.message, message, sizeof(scan_result.message));
+    scan_result.revision++;
+    portEXIT_CRITICAL(&data_lock);
+}
+
+bool wled_start_scan() {
+    portENTER_CRITICAL(&data_lock);
+    TaskHandle_t task = wled_task_handle;
+    bool available = task && scan_result.state != WLED_SCAN_RUNNING &&
+                     scan_result.state != WLED_SCAN_SELECTING;
+    if (available) {
+        scan_requested = true;
+        scan_result.count = 0;
+        scan_result.state = WLED_SCAN_RUNNING;
+        strlcpy(scan_result.message, "Scanning...", sizeof(scan_result.message));
+        scan_result.revision++;
+    } else if (!task) {
+        scan_result.state = WLED_SCAN_ERROR;
+        strlcpy(scan_result.message, "WLED task unavailable", sizeof(scan_result.message));
+        scan_result.revision++;
+    }
+    portEXIT_CRITICAL(&data_lock);
+    if (available) xTaskNotify(task, 0, eNoAction);
+    return available;
+}
+
+bool wled_select_device(int index) {
+    portENTER_CRITICAL(&data_lock);
+    bool available = scan_result.state == WLED_SCAN_READY &&
+                     index >= 0 && index < scan_result.count;
+    if (available) {
+        selected_device = scan_result.devices[index];
+        select_requested = true;
+        scan_result.state = WLED_SCAN_SELECTING;
+        strlcpy(scan_result.message, "Connecting...", sizeof(scan_result.message));
+        scan_result.revision++;
+    }
+    portEXIT_CRITICAL(&data_lock);
+    if (available) xTaskNotify(wled_task_handle, 0, eNoAction);
+    return available;
+}
+
+void wled_get_scan_result(wled_scan_result_t *result) {
+    portENTER_CRITICAL(&data_lock);
+    *result = scan_result;
+    portEXIT_CRITICAL(&data_lock);
+}
+
+bool wled_recheck_after_wifi() {
+    portENTER_CRITICAL(&data_lock);
+    TaskHandle_t task = wled_task_handle;
+    bool available = task && active_host[0] && scan_result.state != WLED_SCAN_SELECTING;
+    if (available) {
+        wifi_recheck_requested = true;
+        wifi_recheck_waiting = false;
+        wifi_recheck_connected = false;
+    }
+    portEXIT_CRITICAL(&data_lock);
+    if (available) xTaskNotify(task, 0, eNoAction);
+    return available;
+}
+
+bool wled_wifi_recheck_succeeded() {
+    portENTER_CRITICAL(&data_lock);
+    bool connected = wifi_recheck_connected && ws_connected;
+    portEXIT_CRITICAL(&data_lock);
+    return connected;
+}
+
+static void scan_devices() {
+    if (WiFi.status() != WL_CONNECTED) {
+        set_scan_state(WLED_SCAN_WIFI_DISCONNECTED, "Wi-Fi disconnected");
+        return;
+    }
+    static bool mdns_started = false;
+    if (!mdns_started) {
+        if (!MDNS.begin("m5dial-wled")) {
+            Serial.println("[WLED] mDNS initialization failed");
+            if (WiFi.status() != WL_CONNECTED)
+                set_scan_state(WLED_SCAN_WIFI_DISCONNECTED, "Wi-Fi disconnected");
+            else
+                set_scan_state(WLED_SCAN_ERROR, "mDNS failed");
+            return;
+        }
+        mdns_started = true;
+    }
+    mdns_result_t *found = nullptr;
+    esp_err_t error = mdns_query_ptr("_wled", "_tcp", 3000, 20, &found);
+    if (error != ESP_OK) {
+        Serial.printf("[WLED] mDNS query failed: %s\n", esp_err_to_name(error));
+        if (found) mdns_query_results_free(found);
+        if (WiFi.status() != WL_CONNECTED)
+            set_scan_state(WLED_SCAN_WIFI_DISCONNECTED, "Wi-Fi disconnected");
+        else
+            set_scan_state(WLED_SCAN_ERROR, "Discovery failed");
+        return;
+    }
+    if (WiFi.status() != WL_CONNECTED) {
+        if (found) mdns_query_results_free(found);
+        set_scan_state(WLED_SCAN_WIFI_DISCONNECTED, "Wi-Fi disconnected");
+        return;
+    }
+    wled_scan_result_t result = {};
+    for (mdns_result_t *item = found; item && result.count < WLED_MAX_DEVICES; item = item->next) {
+        mdns_ip_addr_t *addr = item->addr;
+        while (addr && addr->addr.type != MDNS_IP_PROTOCOL_V4) addr = addr->next;
+        IPAddress ip = addr ? IPAddress(addr->addr.u_addr.ip4.addr) : IPAddress(0, 0, 0, 0);
+        uint16_t port = item->port;
+        if (ip == IPAddress(0, 0, 0, 0) || port == 0) continue;
+        String address = ip.toString();
+        bool duplicate = false;
+        for (int j = 0; j < result.count; j++)
+            if (address == result.devices[j].address && port == result.devices[j].port)
+                duplicate = true;
+        if (duplicate) continue;
+        wled_device_t &device = result.devices[result.count++];
+        strlcpy(device.name, item->hostname && item->hostname[0] ? item->hostname : address.c_str(),
+                sizeof(device.name));
+        strlcpy(device.address, address.c_str(), sizeof(device.address));
+        device.port = port;
+    }
+    if (found) mdns_query_results_free(found);
+    portENTER_CRITICAL(&data_lock);
+    scan_result.count = result.count;
+    memcpy(scan_result.devices, result.devices, sizeof(result.devices));
+    scan_result.state = WLED_SCAN_READY;
+    strlcpy(scan_result.message, result.count ? "Turn dial, press to select" : "No WLED devices found",
+            sizeof(scan_result.message));
+    scan_result.revision++;
+    portEXIT_CRITICAL(&data_lock);
+    Serial.printf("[WLED] Discovery found %d devices\n", result.count);
+}
 
 // Last-used RGB color (used by wled_set_color to restore at full value).
 // Default: warm amber. Updated by wled_store_color() when user picks a color.
@@ -44,11 +193,20 @@ static volatile bool on_dirty      = true;  // true on boot so UI initialises
 static void ws_event(WStype_t type, uint8_t *payload, size_t length) {
     switch (type) {
         case WStype_CONNECTED:
+            portENTER_CRITICAL(&data_lock);
             ws_connected = true;
+            if (wifi_recheck_waiting) {
+                wifi_recheck_connected = true;
+                wifi_recheck_waiting = false;
+                wifi_recheck_reload = true;
+            }
+            portEXIT_CRITICAL(&data_lock);
             Serial.println("[WLED] WebSocket connected");
             break;
         case WStype_DISCONNECTED:
+            portENTER_CRITICAL(&data_lock);
             ws_connected = false;
+            portEXIT_CRITICAL(&data_lock);
             Serial.println("[WLED] WebSocket disconnected");
             break;
         case WStype_TEXT: {
@@ -112,26 +270,111 @@ static void ws_event(WStype_t type, uint8_t *payload, size_t length) {
 }
 
 static void ws_send(const char *msg) {
-    if (ws_connected) {
+    if (wled_connected()) {
         ws.sendTXT(msg);
         Serial.printf("[WLED] sent: %s\n", msg);
     }
 }
 
 static void wled_task(void *param) {
-    wled_task_handle = xTaskGetCurrentTaskHandle();
-
-    ws.begin(WLED_HOST, 80, "/ws");
     ws.onEvent(ws_event);
     ws.setReconnectInterval(3000);
+    if (active_host[0]) ws.begin(active_host, active_port, "/ws");
 
     uint32_t last_sent_ms = 0;
+    uint32_t selection_started_ms = 0;
+    bool selection_pending = false;
+    char previous_host[sizeof(active_host)] = {};
+    uint16_t previous_port = 80;
 
     while (true) {
-        ws.loop();
+        if (active_host[0]) ws.loop();
+        if (wifi_recheck_reload) {
+            wifi_recheck_reload = false;
+            wled_fetch_effects();
+            wled_fetch_presets();
+        }
 
         // Wait for notification, then flush pending commands — rate-limited to 20Hz
         xTaskNotifyWait(0, 0, NULL, pdMS_TO_TICKS(10));
+
+        portENTER_CRITICAL(&data_lock);
+        bool do_scan = scan_requested;
+        bool do_select = select_requested;
+        bool do_wifi_recheck = wifi_recheck_requested;
+        wled_device_t device = selected_device;
+        scan_requested = false;
+        select_requested = false;
+        wifi_recheck_requested = false;
+        portEXIT_CRITICAL(&data_lock);
+
+        if (do_wifi_recheck && !do_select && active_host[0]) {
+            ws.disconnect();
+            portENTER_CRITICAL(&data_lock);
+            ws_connected = false;
+            wifi_recheck_waiting = true;
+            portEXIT_CRITICAL(&data_lock);
+            ws.begin(active_host, active_port, "/ws");
+        }
+        if (do_scan) scan_devices();
+        if (do_select) {
+            strlcpy(previous_host, active_host, sizeof(previous_host));
+            previous_port = active_port;
+            if (active_host[0]) ws.disconnect();
+            pending_toggle = false;
+            pending_bri = -1;
+            has_pending_raw = false;
+            portENTER_CRITICAL(&data_lock);
+            ws_connected = false;
+            effect_count = 0;
+            preset_count = 0;
+            wifi_recheck_waiting = false;
+            wifi_recheck_connected = false;
+            portEXIT_CRITICAL(&data_lock);
+            portENTER_CRITICAL(&data_lock);
+            strlcpy(active_host, device.address, sizeof(active_host));
+            active_port = device.port;
+            portEXIT_CRITICAL(&data_lock);
+            current_fx = 0;
+            current_ps = -1;
+            ws.begin(active_host, active_port, "/ws");
+            wled_fetch_effects();
+            wled_fetch_presets();
+            selection_started_ms = millis();
+            selection_pending = true;
+        }
+        if (selection_pending && wled_connected()) {
+            Preferences prefs;
+            bool saved = prefs.begin("wled-target", false);
+            if (saved) {
+                char endpoint[sizeof(active_host) + 8];
+                snprintf(endpoint, sizeof(endpoint), "%s:%u", active_host, active_port);
+                saved = prefs.putString("endpoint", endpoint) > 0;
+                prefs.end();
+            }
+            if (saved) set_scan_state(WLED_SCAN_SELECTED, "Connected and saved");
+            else {
+                Serial.println("[WLED] Failed to save selected device");
+                set_scan_state(WLED_SCAN_ERROR, "Connected; save failed");
+            }
+            selection_pending = false;
+        } else if (selection_pending && millis() - selection_started_ms >= 15000) {
+            selection_pending = false;
+            ws.disconnect();
+            portENTER_CRITICAL(&data_lock);
+            ws_connected = false;
+            strlcpy(active_host, previous_host, sizeof(active_host));
+            active_port = previous_port;
+            portEXIT_CRITICAL(&data_lock);
+            if (active_host[0]) {
+                ws.begin(active_host, active_port, "/ws");
+                wled_fetch_effects();
+                wled_fetch_presets();
+                set_scan_state(WLED_SCAN_ERROR, "Timed out; reverted");
+            } else {
+                set_scan_state(WLED_SCAN_ERROR, "Connection timed out");
+            }
+        }
 
         bool has_work = pending_toggle || pending_bri >= 0 || has_pending_raw;
         uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000ULL);
@@ -158,25 +401,32 @@ static void wled_task(void *param) {
 
 void wled_fetch_effects() {
     HTTPClient http;
-    char url[64];
-    snprintf(url, sizeof(url), "http://%s/json/effects", WLED_HOST);
+    char url[192];
+    snprintf(url, sizeof(url), "http://%s:%u/json/effects", active_host, active_port);
+    portENTER_CRITICAL(&data_lock);
+    effect_count = 0;
+    portEXIT_CRITICAL(&data_lock);
+    http.setConnectTimeout(3000);
+    http.setTimeout(3000);
     http.begin(url);
     int code = http.GET();
     if (code == 200) {
         String body = http.getString();
         const char *p = body.c_str();
-        effect_count = 0;
         // Response is a bare JSON array: ["Solid","Blink",...].
         // Walk all quoted strings — the only strings in this response are effect names.
-        while ((p = strchr(p, '"')) != NULL && effect_count < MAX_EFFECTS) {
+        int count = 0;
+        while ((p = strchr(p, '"')) != NULL && count < MAX_EFFECTS) {
             p++;  // skip opening quote
             const char *end = strchr(p, '"');
             if (!end) break;
             int len = end - p;
             if (len >= MAX_EFFECT_NAME_LEN) len = MAX_EFFECT_NAME_LEN - 1;
-            memcpy(effect_storage[effect_count], p, len);
-            effect_storage[effect_count][len] = '\0';
-            effect_count++;
+            portENTER_CRITICAL(&data_lock);
+            memcpy(effect_storage[count], p, len);
+            effect_storage[count][len] = '\0';
+            effect_count = ++count;
+            portEXIT_CRITICAL(&data_lock);
             p = end + 1;
         }
         Serial.printf("[WLED] Loaded %d effects\n", effect_count);
@@ -186,11 +436,17 @@ void wled_fetch_effects() {
     http.end();
 }
 
-int wled_get_effects_count() { return effect_count; }
+int wled_get_effects_count() {
+    portENTER_CRITICAL(&data_lock);
+    int count = effect_count;
+    portEXIT_CRITICAL(&data_lock);
+    return count;
+}
 
-const char *wled_get_effect_name(int index) {
-    if (index < 0 || index >= effect_count) return "";
-    return effect_storage[index];
+void wled_get_effect_name(int index, char *name, size_t size) {
+    portENTER_CRITICAL(&data_lock);
+    strlcpy(name, index >= 0 && index < effect_count ? effect_storage[index] : "", size);
+    portEXIT_CRITICAL(&data_lock);
 }
 
 int wled_get_current_fx() { return current_fx; }
@@ -208,16 +464,21 @@ void wled_fetch_presets() {
     // A depth-tracking forward parser distinguishes top-level "n" (depth 1) from
     // segment "n" (depth 2+), avoiding false matches from the backward-scan approach.
     HTTPClient http;
-    char url[64];
-    snprintf(url, sizeof(url), "http://%s/presets.json", WLED_HOST);
+    char url[192];
+    snprintf(url, sizeof(url), "http://%s:%u/presets.json", active_host, active_port);
+    portENTER_CRITICAL(&data_lock);
+    preset_count = 0;
+    portEXIT_CRITICAL(&data_lock);
+    http.setConnectTimeout(3000);
+    http.setTimeout(3000);
     http.begin(url);
     int code = http.GET();
     if (code == 200) {
         String body = http.getString();
         const char *p = body.c_str();
-        preset_count = 0;
+        int count = 0;
 
-        while (*p && preset_count < MAX_PRESETS) {
+        while (*p && count < MAX_PRESETS) {
             // Find a numeric string key at the top level: '"' DIGITS '"' ':' '{'
             if (*p != '"') { p++; continue; }
             p++;
@@ -244,10 +505,12 @@ void wled_fetch_presets() {
                         if (ne > ns) {  // skip empty names (segment "n":"")
                             int len = ne - ns;
                             if (len >= MAX_PRESET_NAME_LEN) len = MAX_PRESET_NAME_LEN - 1;
-                            memcpy(preset_storage[preset_count], ns, len);
-                            preset_storage[preset_count][len] = '\0';
-                            preset_ids[preset_count] = preset_id;
-                            preset_count++;
+                            portENTER_CRITICAL(&data_lock);
+                            memcpy(preset_storage[count], ns, len);
+                            preset_storage[count][len] = '\0';
+                            preset_ids[count] = preset_id;
+                            preset_count = ++count;
+                            portEXIT_CRITICAL(&data_lock);
                         }
                         p = *ne ? ne + 1 : ne;
                     } else {
@@ -268,9 +531,23 @@ void wled_fetch_presets() {
     http.end();
 }
 
-int         wled_get_presets_count()        { return preset_count; }
-const char *wled_get_preset_name(int index) { return (index >= 0 && index < preset_count) ? preset_storage[index] : ""; }
-int         wled_get_preset_id(int index)   { return (index >= 0 && index < preset_count) ? preset_ids[index] : -1; }
+int wled_get_presets_count() {
+    portENTER_CRITICAL(&data_lock);
+    int count = preset_count;
+    portEXIT_CRITICAL(&data_lock);
+    return count;
+}
+void wled_get_preset_name(int index, char *name, size_t size) {
+    portENTER_CRITICAL(&data_lock);
+    strlcpy(name, index >= 0 && index < preset_count ? preset_storage[index] : "", size);
+    portEXIT_CRITICAL(&data_lock);
+}
+int wled_get_preset_id(int index) {
+    portENTER_CRITICAL(&data_lock);
+    int id = index >= 0 && index < preset_count ? preset_ids[index] : -1;
+    portEXIT_CRITICAL(&data_lock);
+    return id;
+}
 int         wled_get_current_ps()           { return current_ps; }
 
 void wled_set_preset(int preset_id) {
@@ -279,8 +556,36 @@ void wled_set_preset(int preset_id) {
     wled_send_raw(msg);
 }
 
-void wled_init() {
+bool wled_init() {
+    Preferences prefs;
+    if (prefs.begin("wled-target", true)) {
+        String endpoint = prefs.getString("endpoint", "");
+        int separator = endpoint.indexOf(':');
+        if (separator > 0) {
+            String host = endpoint.substring(0, separator);
+            String port_text = endpoint.substring(separator + 1);
+            IPAddress ip;
+            char *end = nullptr;
+            unsigned long port = strtoul(port_text.c_str(), &end, 10);
+            if (ip.fromString(host) && end != port_text.c_str() && *end == '\0' &&
+                port > 0 && port <= 65535) {
+                strlcpy(active_host, host.c_str(), sizeof(active_host));
+                active_port = (uint16_t)port;
+            } else {
+                Serial.println("[WLED] Invalid saved device; scan to select one");
+            }
+        } else if (endpoint.length()) {
+            Serial.println("[WLED] Invalid saved device; scan to select one");
+        } else {
+            Serial.println("[WLED] No saved device; scan to select one");
+        }
+        prefs.end();
+    } else {
+        Serial.println("[WLED] No saved device available; scan to select one");
+    }
     Serial.printf("[WiFi] Connecting to %s", WIFI_SSID);
+    if (!WiFi.setAutoReconnect(true))
+        Serial.println("[WiFi] Failed to enable automatic reconnection");
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
     uint8_t attempts = 0;
@@ -293,17 +598,34 @@ void wled_init() {
     if (WiFi.status() == WL_CONNECTED) {
         WiFi.setSleep(false);
         Serial.printf("\n[WiFi] Connected. IP: %s\n", WiFi.localIP().toString().c_str());
-        wled_fetch_effects();
-        wled_fetch_presets();
+        if (active_host[0]) {
+            wled_fetch_effects();
+            wled_fetch_presets();
+        }
     } else {
         Serial.println("\n[WiFi] Connection failed.");
     }
 
-    xTaskCreatePinnedToCore(wled_task, "wled", 8192, NULL, 1, NULL, 0);
+    if (xTaskCreatePinnedToCore(wled_task, "wled", 8192, NULL, 1, &wled_task_handle, 0) != pdPASS) {
+        Serial.println("[WLED] Failed to create WLED task");
+        set_scan_state(WLED_SCAN_ERROR, "WLED task unavailable");
+    }
+    return active_host[0] != '\0' && wled_task_handle != NULL;
 }
 
 bool wled_connected() {
-    return ws_connected;
+    portENTER_CRITICAL(&data_lock);
+    bool connected = ws_connected;
+    portEXIT_CRITICAL(&data_lock);
+    return connected;
+}
+
+bool wled_is_connected_device(const wled_device_t *device) {
+    portENTER_CRITICAL(&data_lock);
+    bool connected = ws_connected && active_port == device->port &&
+                     strcmp(active_host, device->address) == 0;
+    portEXIT_CRITICAL(&data_lock);
+    return connected;
 }
 
 void wled_toggle() {

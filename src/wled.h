@@ -1,8 +1,38 @@
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
 
-void wled_init();
+static const int WLED_MAX_DEVICES = 10;
+
+enum wled_scan_state_t {
+    WLED_SCAN_IDLE, WLED_SCAN_RUNNING, WLED_SCAN_READY,
+    WLED_SCAN_SELECTING, WLED_SCAN_SELECTED, WLED_SCAN_ERROR,
+    WLED_SCAN_WIFI_DISCONNECTED
+};
+
+struct wled_device_t {
+    char name[64];
+    char address[16];
+    uint16_t port;
+};
+
+struct wled_scan_result_t {
+    wled_scan_state_t state;
+    int count;
+    wled_device_t devices[WLED_MAX_DEVICES];
+    char message[64];
+    uint32_t revision;
+};
+
+bool wled_start_scan();
+bool wled_select_device(int index);
+void wled_get_scan_result(wled_scan_result_t *result);
+
+bool wled_init();
 bool wled_connected();
+bool wled_is_connected_device(const wled_device_t *device);
+bool wled_recheck_after_wifi();
+bool wled_wifi_recheck_succeeded();
 void wled_toggle();
 void wled_set_brightness(uint8_t brightness);
 void wled_set_power(bool on);
@@ -18,14 +48,14 @@ bool wled_on_changed();
 // Effects list — fetched from WLED on boot
 void        wled_fetch_effects();
 int         wled_get_effects_count();
-const char *wled_get_effect_name(int index);
+void        wled_get_effect_name(int index, char *name, size_t size);
 int         wled_get_current_fx();
 void        wled_set_effect(int fx_index);
 
 // Presets list — fetched from WLED on boot
 void        wled_fetch_presets();
 int         wled_get_presets_count();
-const char *wled_get_preset_name(int index);
+void        wled_get_preset_name(int index, char *name, size_t size);
 int         wled_get_preset_id(int index);
 int         wled_get_current_ps();
 void        wled_set_preset(int preset_id);

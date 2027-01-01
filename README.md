@@ -13,8 +13,12 @@ The main screen shows brightness as an arc and quick-access icons for color, pre
 ## Features
 
 - Rotary encoder controls brightness
-- Round touchscreen UI with 4 screens: Main, Color, Effects, Presets
+- Round touchscreen UI with Main, Color, Effects, Presets, and Devices screens
 - Effects and presets fetched live from your WLED device
+- Discover and select WLED devices on the connected network
+- Wi-Fi status checked every five seconds, with a reconnecting indicator
+- One beep when Wi-Fi disconnects or a scan finds no WLED devices
+- Returns to the controls if the selected WLED device reconnects within 10 seconds of Wi-Fi recovery
 - WebSocket connection for low-latency, real-time control
 - Power toggle button
 - White-only mode (sets W channel, resets effect to Solid)
@@ -39,19 +43,25 @@ cd m5dial-wled
 
 ### 3. Configure credentials
 
-Copy the example secrets file and fill in your details:
-
-```bash
-cp src/secrets.h.example src/secrets.h
-```
-
-Edit `src/secrets.h`:
+Create `src/secrets.h` with your Wi-Fi credentials:
 
 ```cpp
 #define WIFI_SSID     "your_wifi_ssid"
 #define WIFI_PASSWORD "your_wifi_password"
-#define WLED_HOST     "192.168.x.x"  // IP or hostname of your WLED device
 ```
+
+At boot, the dial tries to connect to the saved device. If its WLED WebSocket
+connects, the controls open automatically. If there is no saved device or it
+doesn't connect within 10 seconds, the dial scans for WLED devices advertising
+`_wled._tcp` over mDNS.
+Turn the dial to choose a device, then press it or tap **Connect**. The controls
+open after the connection is saved. Tap **Scan** to search again or **Back** to
+return to the controls. The central Wi-Fi icon on the main screen also opens the
+device list. The selected IP address and port are saved after a successful connection.
+If its IP address changes, scan and select it again. Discovery requires mDNS
+multicast on the local network and shows up to 10 devices. The device screen
+shows each discovered hostname, or its IP address if no hostname is advertised.
+After a scan, the connected device is highlighted when it appears in the list.
 
 ### 4. Flash to M5 Dial
 
@@ -77,8 +87,7 @@ src/
   ui.cpp/h        — LVGL display and screen navigation
   wled.cpp/h      — WebSocket connection and WLED API
   lv_conf.h       — LVGL configuration
-  secrets.h       — WiFi + WLED credentials (gitignored)
-  secrets.h.example — Template for secrets.h
+  secrets.h       — WiFi credentials (gitignored)
 ```
 
 ## Dependencies
