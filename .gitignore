@@ -2,3 +2,4 @@
 .vscode/
 *.log
 src/secrets.h
+m5dial-wled.code-workspace
