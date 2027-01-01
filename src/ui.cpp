@@ -42,18 +42,26 @@ static lv_obj_t *presets_screen;
 static lv_obj_t *effects_screen;
 static lv_obj_t *devices_screen;
 static lv_obj_t *device_labels[5];
+static lv_obj_t *device_wifi_connected;
 static lv_obj_t *device_status;
+static lv_obj_t *device_connected;
 static lv_obj_t *device_highlight;
 static lv_obj_t *device_back_btn;
 static lv_obj_t *device_action_buttons[2];
+static const int DEVICE_ROW_Y = 86;
+static const int DEVICE_ROW_HEIGHT = 18;
 static int device_cursor = 0;
 static wled_scan_result_t device_results = {};
 static bool focus_connected_on_scan = false;
+static bool return_to_main_after_scan = false;
 
 /* --- Main screen widgets --- */
 static lv_obj_t *brightness_arc;
 static lv_obj_t *pct_label;
 static lv_obj_t *wifi_status_label;
+static bool wifi_status_visible = false;
+static bool wifi_status_layout_devices = false;
+static bool device_status_hidden = false;
 
 /* --- Color screen widgets --- */
 static lv_obj_t *color_canvas;
@@ -279,7 +287,8 @@ static lv_obj_t *make_grid_btn(lv_obj_t *parent, const char *line1, const char *
     return btn;
 }
 
-static lv_obj_t *make_sub_screen(const char *title, lv_event_cb_t back_cb, lv_obj_t **out_back_btn = nullptr) {
+static lv_obj_t *make_sub_screen(const char *title, lv_event_cb_t back_cb,
+                                 lv_obj_t **out_back_btn = nullptr, int title_y = 30) {
     lv_obj_t *scr = lv_obj_create(NULL);
     lv_obj_set_style_bg_color(scr, lv_color_hex(0x111111), 0);
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
@@ -290,7 +299,7 @@ static lv_obj_t *make_sub_screen(const char *title, lv_event_cb_t back_cb, lv_ob
     lv_label_set_text(lbl, title);
     lv_obj_set_style_text_font(lbl, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(lbl, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_align(lbl, LV_ALIGN_TOP_MID, 0, 30);
+    lv_obj_align(lbl, LV_ALIGN_TOP_MID, 0, title_y);
 
     lv_obj_t *back_btn = lv_btn_create(scr);
     lv_obj_set_size(back_btn, 90, 35);
@@ -312,7 +321,7 @@ static lv_obj_t *make_sub_screen(const char *title, lv_event_cb_t back_cb, lv_ob
 /* --- Button callbacks --- */
 
 static void cb_back(lv_event_t *e) {
-    lv_disp_load_scr(main_screen);
+    ui_goto_main();
 }
 
 static void cb_debug_screen(lv_event_t *e) {
@@ -566,28 +575,61 @@ static int connected_device_index() {
 }
 
 static void refresh_device_labels() {
-    int connected_index = connected_device_index();
-    if (connected_index >= 0)
-        lv_label_set_text_fmt(device_status, "Connected: %s", device_results.devices[connected_index].name);
-    else {
-        const char *status = device_results.state == WLED_SCAN_READY && device_results.count
-                           ? device_results.devices[device_cursor].name : device_results.message;
-        lv_label_set_text(device_status, status);
+    char connected_name[64];
+    bool connected = wled_get_connected_device_name(connected_name, sizeof(connected_name));
+    if (connected) {
+        lv_label_set_text_fmt(device_connected, "Connected: %s", connected_name);
+        lv_obj_clear_flag(device_connected, LV_OBJ_FLAG_HIDDEN);
+    } else {
+        lv_obj_add_flag(device_connected, LV_OBJ_FLAG_HIDDEN);
     }
+
+    const char *status = device_results.state == WLED_SCAN_SELECTED
+                       ? (connected ? "" : "WLED disconnected")
+                       : device_results.state == WLED_SCAN_READY && device_results.count
+                       ? "" : device_results.message;
+    ui_set_device_status(status);
+
+    int visible_rows = connected ? 4 : 5;
+    int row_y = DEVICE_ROW_Y + (connected ? DEVICE_ROW_HEIGHT : 0);
+    int start = 0;
+    int selected_row = 0;
+    if (device_results.count > 0) {
+        start = constrain(device_cursor - 2, 0, max(0, device_results.count - visible_rows));
+        selected_row = device_cursor - start;
+        lv_obj_clear_flag(device_highlight, LV_OBJ_FLAG_HIDDEN);
+        lv_obj_align(device_highlight, LV_ALIGN_TOP_MID, 0, row_y + selected_row * DEVICE_ROW_HEIGHT);
+    } else {
+        lv_obj_add_flag(device_highlight, LV_OBJ_FLAG_HIDDEN);
+    }
+
     for (int i = 0; i < 5; i++) {
-        int idx = device_cursor + i - 2;
+        if (i >= visible_rows) {
+            lv_obj_add_flag(device_labels[i], LV_OBJ_FLAG_HIDDEN);
+            continue;
+        }
+        lv_obj_clear_flag(device_labels[i], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_align(device_labels[i], LV_ALIGN_TOP_MID, 0, row_y + 2 + i * DEVICE_ROW_HEIGHT);
+        int idx = start + i;
         const char *name = idx >= 0 && idx < device_results.count
                          ? device_results.devices[idx].name : "";
         lv_label_set_text(device_labels[i], name);
         lv_obj_set_style_text_color(device_labels[i],
-            lv_color_hex(i == 2 ? 0x000000 : 0xFFFFFF), 0);
+            lv_color_hex(i == selected_row ? 0x000000 : 0xFFFFFF), 0);
     }
 }
 
 static void build_devices_screen() {
-    devices_screen = make_sub_screen("WLED devices", cb_back, &device_back_btn);
+    devices_screen = make_sub_screen("WLED devices", cb_back, &device_back_btn, 10);
     lv_obj_set_size(device_back_btn, 58, 30);
     lv_obj_align(device_back_btn, LV_ALIGN_BOTTOM_MID, -60, -30);
+
+    device_wifi_connected = lv_label_create(devices_screen);
+    lv_label_set_text(device_wifi_connected, "WiFi Connected");
+    lv_obj_set_style_text_font(device_wifi_connected, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(device_wifi_connected, lv_color_hex(0x55D68B), 0);
+    lv_obj_align(device_wifi_connected, LV_ALIGN_TOP_MID, 0, 40);
+    lv_obj_add_flag(device_wifi_connected, LV_OBJ_FLAG_HIDDEN);
 
     const char *button_names[] = { "Scan", "Connect" };
     for (int i = 0; i < 2; i++) {
@@ -610,11 +652,19 @@ static void build_devices_screen() {
     lv_obj_set_style_text_align(device_status, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_set_style_text_font(device_status, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_color(device_status, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_align(device_status, LV_ALIGN_TOP_MID, 0, 50);
+    lv_obj_align(device_status, LV_ALIGN_TOP_MID, 0, 70);
+
+    device_connected = lv_label_create(devices_screen);
+    lv_obj_set_width(device_connected, 210);
+    lv_label_set_long_mode(device_connected, LV_LABEL_LONG_CLIP);
+    lv_obj_set_style_text_align(device_connected, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_font(device_connected, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(device_connected, lv_color_hex(0xFFFFFF), 0);
+    lv_obj_align(device_connected, LV_ALIGN_TOP_MID, 0, DEVICE_ROW_Y);
 
     device_highlight = lv_obj_create(devices_screen);
-    lv_obj_set_size(device_highlight, 200, 22);
-    lv_obj_align(device_highlight, LV_ALIGN_TOP_MID, 0, 108);
+    lv_obj_set_size(device_highlight, 200, DEVICE_ROW_HEIGHT);
+    lv_obj_align(device_highlight, LV_ALIGN_TOP_MID, 0, DEVICE_ROW_Y);
     lv_obj_set_style_bg_color(device_highlight, accent_color, 0);
     lv_obj_set_style_bg_opa(device_highlight, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(device_highlight, 4, 0);
@@ -623,10 +673,10 @@ static void build_devices_screen() {
 
     for (int i = 0; i < 5; i++) {
         device_labels[i] = lv_label_create(devices_screen);
-        lv_obj_set_style_text_font(device_labels[i], &lv_font_montserrat_18, 0);
+        lv_obj_set_style_text_font(device_labels[i], &lv_font_montserrat_14, 0);
         lv_label_set_long_mode(device_labels[i], LV_LABEL_LONG_CLIP);
-        lv_obj_set_size(device_labels[i], 190, 22);
-        lv_obj_align(device_labels[i], LV_ALIGN_TOP_MID, 0, 68 + i * 22);
+        lv_obj_set_size(device_labels[i], 190, DEVICE_ROW_HEIGHT);
+        lv_obj_align(device_labels[i], LV_ALIGN_TOP_MID, 0, DEVICE_ROW_Y + 2 + i * DEVICE_ROW_HEIGHT);
     }
     refresh_device_labels();
 }
@@ -675,12 +725,43 @@ void ui_init() {
 }
 
 void ui_set_wifi_status(const char *message) {
+    wifi_status_visible = message != nullptr;
     if (message) {
         lv_label_set_text(wifi_status_label, message);
-        lv_obj_align(wifi_status_label, LV_ALIGN_TOP_MID, 0, 25);
         lv_obj_clear_flag(wifi_status_label, LV_OBJ_FLAG_HIDDEN);
     } else {
         lv_obj_add_flag(wifi_status_label, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+void ui_set_wifi_connected(bool connected) {
+    if (connected)
+        lv_obj_clear_flag(device_wifi_connected, LV_OBJ_FLAG_HIDDEN);
+    else
+        lv_obj_add_flag(device_wifi_connected, LV_OBJ_FLAG_HIDDEN);
+}
+
+void ui_set_device_status(const char *message) {
+    lv_label_set_text(device_status, message);
+    lv_obj_align(device_connected, LV_ALIGN_TOP_MID, 0,
+                 DEVICE_ROW_Y - (message[0] ? 0 : DEVICE_ROW_HEIGHT));
+}
+
+static void update_wifi_status_layout() {
+    bool devices_screen_active = lv_scr_act() == devices_screen;
+    if (devices_screen_active != wifi_status_layout_devices) {
+        lv_obj_align(wifi_status_label, LV_ALIGN_TOP_MID, 0,
+                     devices_screen_active ? 40 : 25);
+        wifi_status_layout_devices = devices_screen_active;
+    }
+
+    bool should_hide_device_status = devices_screen_active && wifi_status_visible;
+    if (should_hide_device_status != device_status_hidden) {
+        if (should_hide_device_status)
+            lv_obj_add_flag(device_status, LV_OBJ_FLAG_HIDDEN);
+        else
+            lv_obj_clear_flag(device_status, LV_OBJ_FLAG_HIDDEN);
+        device_status_hidden = should_hide_device_status;
     }
 }
 
@@ -688,10 +769,13 @@ void ui_update() {
     static int displayed_effect_count = -1;
     static int displayed_preset_count = -1;
     static int displayed_connected_device = -1;
+    static bool displayed_device_connected = false;
+    update_wifi_status_layout();
     if (lv_scr_act() == devices_screen) {
         uint32_t previous_revision = device_results.revision;
         wled_get_scan_result(&device_results);
         int connected_index = connected_device_index();
+        bool device_connected_now = wled_connected();
         bool focus_connected = focus_connected_on_scan && device_results.state == WLED_SCAN_READY;
         if (focus_connected) {
             if (connected_index >= 0) device_cursor = connected_index;
@@ -700,11 +784,17 @@ void ui_update() {
             focus_connected_on_scan = false;
         }
         if (previous_revision != device_results.revision || focus_connected ||
-            connected_index != displayed_connected_device) {
+            connected_index != displayed_connected_device ||
+            device_connected_now != displayed_device_connected) {
             if (device_cursor >= device_results.count) device_cursor = 0;
             refresh_device_labels();
         }
         displayed_connected_device = connected_index;
+        displayed_device_connected = device_connected_now;
+        if (return_to_main_after_scan && device_results.state != WLED_SCAN_RUNNING) {
+            return_to_main_after_scan = false;
+            ui_goto_main();
+        }
     } else if (lv_scr_act() == effects_screen) {
         int count = wled_get_effects_count();
         if (count != displayed_effect_count) {
@@ -764,18 +854,35 @@ ui_screen_t ui_current_screen() {
     return UI_SCREEN_MAIN;
 }
 
-void ui_goto_main()  { lv_disp_load_scr(main_screen);  lv_refr_now(NULL); }
+void ui_goto_main()  {
+    if (lv_scr_act() == devices_screen) {
+        wled_scan_result_t result;
+        wled_get_scan_result(&result);
+        if (result.state == WLED_SCAN_RUNNING) {
+            return_to_main_after_scan = true;
+            return;
+        }
+    }
+    return_to_main_after_scan = false;
+    lv_disp_load_scr(main_screen);
+    lv_refr_now(NULL);
+}
 void ui_goto_color() { lv_disp_load_scr(color_screen); lv_refr_now(NULL); }
 
 void ui_goto_devices() {
     lv_disp_load_scr(devices_screen);
-    ui_scan_devices();
+    wled_get_scan_result(&device_results);
+    if (device_results.state == WLED_SCAN_IDLE && !device_results.message[0])
+        ui_scan_devices();
+    else
+        refresh_device_labels();
     lv_refr_now(NULL);
 }
 
 void ui_scan_devices() {
     device_cursor = 0;
-    if (wled_start_scan())
+    bool started = wled_start_scan();
+    if (started)
         focus_connected_on_scan = true;
     else
         Serial.println("[WLED] Scan already running or task unavailable");

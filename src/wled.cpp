@@ -24,7 +24,10 @@ static bool wifi_recheck_connected = false;
 static bool wifi_recheck_reload = false;
 static wled_device_t selected_device = {};
 static char active_host[128] = {};
+static char active_device_name[64] = {};
 static uint16_t active_port = 80;
+static const uint8_t WIFI_CONNECT_ATTEMPTS = 6;
+static const uint32_t WIFI_CONNECT_RETRY_INTERVAL_MS = 500;
 
 static void set_scan_state(wled_scan_state_t state, const char *message) {
     portENTER_CRITICAL(&data_lock);
@@ -116,7 +119,7 @@ static void scan_devices() {
         mdns_started = true;
     }
     mdns_result_t *found = nullptr;
-    esp_err_t error = mdns_query_ptr("_wled", "_tcp", 3000, 20, &found);
+    esp_err_t error = mdns_query_ptr("_wled", "_tcp", 3000, WLED_MAX_DEVICES, &found);
     if (error != ESP_OK) {
         Serial.printf("[WLED] mDNS query failed: %s\n", esp_err_to_name(error));
         if (found) mdns_query_results_free(found);
@@ -285,6 +288,7 @@ static void wled_task(void *param) {
     uint32_t selection_started_ms = 0;
     bool selection_pending = false;
     char previous_host[sizeof(active_host)] = {};
+    char previous_name[sizeof(active_device_name)] = {};
     uint16_t previous_port = 80;
 
     while (true) {
@@ -319,6 +323,7 @@ static void wled_task(void *param) {
         if (do_scan) scan_devices();
         if (do_select) {
             strlcpy(previous_host, active_host, sizeof(previous_host));
+            strlcpy(previous_name, active_device_name, sizeof(previous_name));
             previous_port = active_port;
             if (active_host[0]) ws.disconnect();
             pending_toggle = false;
@@ -333,6 +338,7 @@ static void wled_task(void *param) {
             portEXIT_CRITICAL(&data_lock);
             portENTER_CRITICAL(&data_lock);
             strlcpy(active_host, device.address, sizeof(active_host));
+            strlcpy(active_device_name, device.name, sizeof(active_device_name));
             active_port = device.port;
             portEXIT_CRITICAL(&data_lock);
             current_fx = 0;
@@ -350,6 +356,11 @@ static void wled_task(void *param) {
                 char endpoint[sizeof(active_host) + 8];
                 snprintf(endpoint, sizeof(endpoint), "%s:%u", active_host, active_port);
                 saved = prefs.putString("endpoint", endpoint) > 0;
+                if (saved) {
+                    if (prefs.putString("name", device.name) <= 0 ||
+                        prefs.putString("name_host", device.address) <= 0)
+                        Serial.println("[WLED] Failed to save device name");
+                }
                 prefs.end();
             }
             if (saved) set_scan_state(WLED_SCAN_SELECTED, "Connected and saved");
@@ -364,13 +375,14 @@ static void wled_task(void *param) {
             portENTER_CRITICAL(&data_lock);
             ws_connected = false;
             strlcpy(active_host, previous_host, sizeof(active_host));
+            strlcpy(active_device_name, previous_name, sizeof(active_device_name));
             active_port = previous_port;
             portEXIT_CRITICAL(&data_lock);
             if (active_host[0]) {
                 ws.begin(active_host, active_port, "/ws");
                 wled_fetch_effects();
                 wled_fetch_presets();
-                set_scan_state(WLED_SCAN_ERROR, "Timed out; reverted");
+                set_scan_state(WLED_SCAN_ERROR, "Connection failed");
             } else {
                 set_scan_state(WLED_SCAN_ERROR, "Connection timed out");
             }
@@ -560,6 +572,8 @@ bool wled_init() {
     Preferences prefs;
     if (prefs.begin("wled-target", true)) {
         String endpoint = prefs.getString("endpoint", "");
+        String saved_name = prefs.getString("name", "");
+        String saved_name_host = prefs.getString("name_host", "");
         int separator = endpoint.indexOf(':');
         if (separator > 0) {
             String host = endpoint.substring(0, separator);
@@ -570,6 +584,10 @@ bool wled_init() {
             if (ip.fromString(host) && end != port_text.c_str() && *end == '\0' &&
                 port > 0 && port <= 65535) {
                 strlcpy(active_host, host.c_str(), sizeof(active_host));
+                strlcpy(active_device_name,
+                        saved_name.length() && saved_name_host == host
+                            ? saved_name.c_str() : host.c_str(),
+                        sizeof(active_device_name));
                 active_port = (uint16_t)port;
             } else {
                 Serial.println("[WLED] Invalid saved device; scan to select one");
@@ -589,8 +607,8 @@ bool wled_init() {
     WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 
     uint8_t attempts = 0;
-    while (WiFi.status() != WL_CONNECTED && attempts < 20) {
-        delay(500);
+    while (WiFi.status() != WL_CONNECTED && attempts < WIFI_CONNECT_ATTEMPTS) {
+        delay(WIFI_CONNECT_RETRY_INTERVAL_MS);
         Serial.print(".");
         attempts++;
     }
@@ -616,6 +634,15 @@ bool wled_init() {
 bool wled_connected() {
     portENTER_CRITICAL(&data_lock);
     bool connected = ws_connected;
+    portEXIT_CRITICAL(&data_lock);
+    return connected;
+}
+
+bool wled_get_connected_device_name(char *name, size_t size) {
+    portENTER_CRITICAL(&data_lock);
+    bool connected = ws_connected;
+    if (size > 0)
+        strlcpy(name, connected ? (active_device_name[0] ? active_device_name : active_host) : "", size);
     portEXIT_CRITICAL(&data_lock);
     return connected;
 }

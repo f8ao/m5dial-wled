@@ -35,16 +35,36 @@ static bool     display_sleeping   = false;
 static const uint32_t SLEEP_MS     = 60000;  // 1 minute
 static bool     prev_pressed       = false;  // file-scope so sleep block can sync it
 static bool     startup_connecting = false;
-static uint32_t startup_started_ms = 0;
-static const uint32_t STARTUP_CONNECT_TIMEOUT_MS = 10000;
+static const uint32_t WIFI_RECOVERY_TIMEOUT_MS = 10000;
+static const uint32_t WIFI_RECONNECT_INTERVAL_MS = 3000;
 static const uint32_t WIFI_CHECK_INTERVAL_MS = 5000;
 static uint32_t last_wifi_check_ms = 0;
+static uint32_t last_wifi_reconnect_ms = 0;
 static bool wifi_recovery_pending = false;
 static uint32_t wifi_recovery_started_ms = 0;
+static bool connection_alerted = false;
+static const uint32_t MAIN_SCREEN_CONNECT_DELAY_MS = 2000;
+static bool main_screen_after_connect_pending = false;
+static uint32_t main_screen_after_connect_started_ms = 0;
 
 static void beep_alert() {
     if (!M5Dial.Speaker.tone(4000, 100))
         Serial.println("[Alert] Failed to play beep");
+}
+
+static void request_wifi_reconnect(uint32_t now) {
+    last_wifi_reconnect_ms = now;
+    if (!WiFi.reconnect())
+        Serial.println("[WiFi] Reconnect request failed");
+}
+
+static void retry_wifi_connection() {
+    uint32_t now = millis();
+    if (WiFi.status() == WL_CONNECTED ||
+        now - last_wifi_reconnect_ms < WIFI_RECONNECT_INTERVAL_MS)
+        return;
+
+    request_wifi_reconnect(now);
 }
 
 static void check_wifi() {
@@ -57,24 +77,32 @@ static void check_wifi() {
     int display_status = status == WL_CONNECTED ? 0
                        : status == WL_CONNECT_FAILED || status == WL_NO_SHIELD ? 2 : 1;
     if (display_status != previous_status) {
-        if (display_status != 0 && previous_status <= 0)
+        if (display_status != 0 && previous_status <= 0 && !connection_alerted) {
             beep_alert();
+            connection_alerted = true;
+        }
         if (display_status == 0) {
             ui_set_wifi_status(nullptr);
+            ui_set_wifi_connected(true);
             Serial.println("[WiFi] Connected");
             if (previous_status > 0) {
                 startup_connecting = false;
                 wifi_recovery_pending = wled_recheck_after_wifi();
                 wifi_recovery_started_ms = now;
+                ui_scan_devices();
             }
         } else if (display_status == 1) {
             wifi_recovery_pending = false;
-            ui_set_wifi_status("Reconnecting...");
+            ui_set_wifi_connected(false);
+            ui_set_wifi_status("WiFi Reconnecting...");
             Serial.println("[WiFi] Disconnected; reconnecting");
+            request_wifi_reconnect(now);
         } else {
             wifi_recovery_pending = false;
-            ui_set_wifi_status("Wi-Fi error");
+            ui_set_wifi_connected(false);
+            ui_set_wifi_status("Wi-Fi Connection Error");
             Serial.printf("[WiFi] Connection error: %d\n", (int)status);
+            request_wifi_reconnect(now);
         }
         previous_status = display_status;
     }
@@ -83,7 +111,39 @@ static void check_wifi() {
         wled_scan_result_t result;
         wled_get_scan_result(&result);
         if (result.state == WLED_SCAN_WIFI_DISCONNECTED)
-            ui_scan_devices();
+            ui_set_device_status("Wi-Fi back... press on scan");
+    }
+}
+
+static void check_main_connection_alert() {
+    bool wifi_connected = WiFi.status() == WL_CONNECTED;
+    bool device_connected = wled_connected();
+    if (wifi_connected && device_connected) {
+        connection_alerted = false;
+        return;
+    }
+
+    if (ui_current_screen() == UI_SCREEN_MAIN && !connection_alerted) {
+        beep_alert();
+        connection_alerted = true;
+    }
+}
+
+static void schedule_main_screen_after_connection() {
+    if (main_screen_after_connect_pending) return;
+    main_screen_after_connect_pending = true;
+    main_screen_after_connect_started_ms = millis();
+}
+
+static void check_main_screen_after_connection() {
+    if (!main_screen_after_connect_pending) return;
+    if (!wled_connected()) {
+        main_screen_after_connect_pending = false;
+        return;
+    }
+    if (millis() - main_screen_after_connect_started_ms >= MAIN_SCREEN_CONNECT_DELAY_MS) {
+        main_screen_after_connect_pending = false;
+        ui_goto_main();
     }
 }
 
@@ -103,9 +163,9 @@ static void check_wifi_recovery(bool any_activity) {
     if (wled_wifi_recheck_succeeded() && WiFi.status() == WL_CONNECTED) {
         if (!any_activity) {
             wifi_recovery_pending = false;
-            ui_goto_main();
+            schedule_main_screen_after_connection();
         }
-    } else if (millis() - wifi_recovery_started_ms >= STARTUP_CONNECT_TIMEOUT_MS) {
+    } else if (millis() - wifi_recovery_started_ms >= WIFI_RECOVERY_TIMEOUT_MS) {
         wifi_recovery_pending = false;
         Serial.println("[WLED] Reconnection check timed out");
     }
@@ -113,7 +173,7 @@ static void check_wifi_recovery(bool any_activity) {
 
 static void check_device_selection(bool any_activity) {
     if (!any_activity && ui_device_selection_complete() && wled_connected())
-        ui_goto_main();
+        schedule_main_screen_after_connection();
 }
 
 static void start_fade(float target) {
@@ -131,15 +191,18 @@ void setup() {
     ui_init();
     ui_set_brightness(brightness);
     startup_connecting = wled_init();
-    startup_started_ms = millis();
+    ui_set_device_status(startup_connecting ? "Connecting..." : "Scanning...");
     if (!startup_connecting)
         ui_scan_devices();
     last_wifi_check_ms = millis() - WIFI_CHECK_INTERVAL_MS;
+    last_wifi_reconnect_ms = millis();
     last_activity_ms = millis();
 }
 
 void loop() {
     M5Dial.update();
+    retry_wifi_connection();
+    check_main_connection_alert();
     check_wifi();
     check_scan_alert();
 
@@ -315,7 +378,6 @@ void loop() {
                         ui_goto_main();
                     } else if (px >= 91 && px <= 148) {
                         startup_connecting = false;
-                        wifi_recovery_pending = false;
                         ui_scan_devices();
                     } else if (px >= 151 && px <= 208) {
                         wifi_recovery_pending = false;
@@ -335,8 +397,8 @@ void loop() {
             startup_connecting = false;
         } else if (wled_connected()) {
             startup_connecting = false;
-            ui_goto_main();
-        } else if (millis() - startup_started_ms >= STARTUP_CONNECT_TIMEOUT_MS) {
+            schedule_main_screen_after_connection();
+        } else {
             startup_connecting = false;
             ui_scan_devices();
         }
@@ -344,6 +406,7 @@ void loop() {
 
     check_wifi_recovery(any_activity);
     check_device_selection(any_activity);
+    check_main_screen_after_connection();
 
     // --- Sleep timeout ---
     if (millis() - last_activity_ms > SLEEP_MS) {

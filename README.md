@@ -16,7 +16,7 @@ The main screen shows brightness as an arc and quick-access icons for color, pre
 - Round touchscreen UI with Main, Color, Effects, Presets, and Devices screens
 - Effects and presets fetched live from your WLED device
 - Discover and select WLED devices on the connected network
-- Wi-Fi status checked every five seconds, with a reconnecting indicator
+- Wi-Fi status checked every five seconds, with a **“WiFi Reconnecting…”** indicator
 - One beep when Wi-Fi disconnects or a scan finds no WLED devices
 - Returns to the controls if the selected WLED device reconnects within 10 seconds of Wi-Fi recovery
 - WebSocket connection for low-latency, real-time control
@@ -51,17 +51,30 @@ Create `src/secrets.h` with your Wi-Fi credentials:
 ```
 
 At boot, the dial tries to connect to the saved device. If its WLED WebSocket
-connects, the controls open automatically. If there is no saved device or it
-doesn't connect within 10 seconds, the dial scans for WLED devices advertising
-`_wled._tcp` over mDNS.
+connects, the controls open automatically after a two-second delay (and after
+any ongoing scan finishes). If there is no saved device or it
+isn't connected immediately, the dial scans for WLED devices advertising
+`_wled._tcp` over mDNS. Opening the device list starts a scan when there are
+no cached results; tap **Scan** to search again.
+The initial Wi-Fi connection wait is up to 3 seconds. When the Wi-Fi status
+shows **“WiFi Reconnecting…”** or **“Wi-Fi error”**, the dial requests a
+reconnect immediately, then every 3 seconds while disconnected. When Wi-Fi
+returns, it scans for WLED devices automatically while also trying the saved
+device connection. The device screen shows **“WiFi Connected”** below its title
+while Wi-Fi is connected.
 Turn the dial to choose a device, then press it or tap **Connect**. The controls
-open after the connection is saved. Tap **Scan** to search again or **Back** to
-return to the controls. The central Wi-Fi icon on the main screen also opens the
-device list. The selected IP address and port are saved after a successful connection.
+open after the connection is saved. Tap **Scan** to search again without
+connecting, or **Back** to return to the controls. If a scan is in progress,
+Back returns after discovery finishes. The central Wi-Fi icon on the main
+screen also opens the device list and starts a scan if there are no cached
+results. The selected
+device's hostname, IP address, and port are saved after a successful connection.
 If its IP address changes, scan and select it again. Discovery requires mDNS
-multicast on the local network and shows up to 10 devices. The device screen
+multicast on the local network and shows up to 20 devices. The device screen
 shows each discovered hostname, or its IP address if no hostname is advertised.
 After a scan, the connected device is highlighted when it appears in the list.
+While a device is connected, its name appears on a separate line and four
+discovered devices are visible at a time; otherwise, five are visible.
 
 ### 4. Flash to M5 Dial
 
