@@ -6,10 +6,13 @@
 #include <HTTPClient.h>
 #include <ESPmDNS.h>
 #include <Preferences.h>
+#include <cJSON.h>
 
 static WebSocketsClient ws;
 static volatile bool ws_connected    = false;
 static volatile int  pending_bri     = -1;
+static int pending_speed = -1;
+static int current_speed = -1;
 static volatile bool pending_toggle  = false;
 static char          pending_raw[128] = {0};
 static volatile bool has_pending_raw  = false;
@@ -358,12 +361,41 @@ static void ws_event(WStype_t type, uint8_t *payload, size_t length) {
         case WStype_DISCONNECTED:
             portENTER_CRITICAL(&data_lock);
             ws_connected = false;
+            current_speed = -1;
+            pending_speed = -1;
             portEXIT_CRITICAL(&data_lock);
             Serial.println("[WLED] WebSocket disconnected");
             break;
         case WStype_TEXT: {
             // WLED broadcasts state JSON on connect and after each change.
             const char *msg = (char *)payload;
+
+            cJSON *root = cJSON_ParseWithLength(msg, length);
+            if (root) {
+                const cJSON *state = cJSON_GetObjectItemCaseSensitive(root, "state");
+                if (!cJSON_IsObject(state)) state = root;
+                const cJSON *segments = cJSON_GetObjectItemCaseSensitive(state, "seg");
+                const cJSON *segment = nullptr;
+                int index = 0;
+                cJSON_ArrayForEach(segment, segments) {
+                    const cJSON *id = cJSON_GetObjectItemCaseSensitive(segment, "id");
+                    const cJSON *speed = cJSON_GetObjectItemCaseSensitive(segment, "sx");
+                    bool segment_zero = id ? cJSON_IsNumber(id) && id->valuedouble == 0
+                                           : index == 0;
+                    if (segment_zero &&
+                        cJSON_IsNumber(speed) && speed->valuedouble == speed->valueint &&
+                        speed->valueint >= 0 && speed->valueint <= 255) {
+                        portENTER_CRITICAL(&data_lock);
+                        if (pending_speed < 0) current_speed = speed->valueint;
+                        portEXIT_CRITICAL(&data_lock);
+                        break;
+                    }
+                    index++;
+                }
+                cJSON_Delete(root);
+            } else {
+                Serial.println("[WLED] Invalid WebSocket JSON");
+            }
 
             // Parse "col":[[r,g,b,w],...] from segment 0.
             const char *p = strstr(msg, "\"col\":[[");
@@ -480,6 +512,8 @@ static void wled_task(void *param) {
             has_pending_raw = false;
             portENTER_CRITICAL(&data_lock);
             ws_connected = false;
+            current_speed = -1;
+            pending_speed = -1;
             effect_count = 0;
             preset_count = 0;
             wifi_recheck_waiting = false;
@@ -537,13 +571,20 @@ static void wled_task(void *param) {
             }
         }
 
-        bool has_work = pending_toggle || pending_bri >= 0 || has_pending_raw;
+        portENTER_CRITICAL(&data_lock);
+        bool has_speed = pending_speed >= 0;
+        portEXIT_CRITICAL(&data_lock);
+        bool has_work = pending_toggle || pending_bri >= 0 || has_pending_raw || has_speed;
         uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000ULL);
         if (has_work && (now_ms - last_sent_ms) >= 100) {
             bool tog = pending_toggle;
             int  bri = pending_bri;
             pending_toggle = false;
             pending_bri    = -1;
+            portENTER_CRITICAL(&data_lock);
+            int speed = pending_speed;
+            pending_speed = -1;
+            portEXIT_CRITICAL(&data_lock);
 
             if (tog) ws_send("{\"on\":\"t\"}");
             if (bri >= 0) {
@@ -554,6 +595,11 @@ static void wled_task(void *param) {
             if (has_pending_raw) {
                 ws_send(pending_raw);
                 has_pending_raw = false;
+            }
+            if (speed >= 0) {
+                char msg[48];
+                snprintf(msg, sizeof(msg), "{\"seg\":[{\"id\":0,\"sx\":%d}]}", speed);
+                ws_send(msg);
             }
             last_sent_ms = now_ms;
         }
@@ -820,6 +866,26 @@ void wled_toggle() {
 void wled_set_brightness(uint8_t brightness) {
     pending_bri = brightness;
     if (wled_task_handle) xTaskNotify(wled_task_handle, 0, eNoAction);
+}
+
+int wled_get_speed() {
+    portENTER_CRITICAL(&data_lock);
+    int speed = ws_connected ? current_speed : -1;
+    portEXIT_CRITICAL(&data_lock);
+    return speed;
+}
+
+bool wled_adjust_speed_percent(int delta) {
+    portENTER_CRITICAL(&data_lock);
+    bool available = ws_connected && current_speed >= 0;
+    if (available) {
+        current_speed = adjust_speed_percent(current_speed, delta);
+        pending_speed = current_speed;
+    }
+    TaskHandle_t task = wled_task_handle;
+    portEXIT_CRITICAL(&data_lock);
+    if (available && task) xTaskNotify(task, 0, eNoAction);
+    return available;
 }
 
 void wled_send_raw(const char *json) {

@@ -7,6 +7,7 @@
 static const int BRIGHTNESS_STEP = 5;
 static const int BRIGHTNESS_MIN  = 0;
 static const int BRIGHTNESS_MAX  = 255;
+static const int SPEED_STEP_PERCENT = 5;
 
 // Map linear encoder position (0-255) to perceptual brightness for WLED.
 // log curve: equal perceived steps across the full range.
@@ -18,6 +19,8 @@ static uint8_t perceptual_brightness(int linear) {
 
 static long  last_encoder   = 0;
 static int   brightness     = 128;
+static bool  speed_mode     = false;
+static int   displayed_speed = -2;
 static int   touch_x        = 0;
 static int   touch_y        = 0;
 
@@ -267,7 +270,7 @@ void loop() {
     if (any_activity)
         last_activity_ms = millis();
 
-    // --- Encoder → brightness (main/color/presets) or scroll (effects) ---
+    // --- Encoder → speed, brightness, or list scrolling ---
     if (encoder != last_encoder) {
         int delta = (encoder > last_encoder) ? 1 : -1;
         last_encoder = encoder;
@@ -277,6 +280,9 @@ void loop() {
             ui_scroll_presets(delta);
         } else if (ui_current_screen() == UI_SCREEN_DEVICES) {
             ui_scroll_devices(delta);
+        } else if (ui_current_screen() == UI_SCREEN_MAIN && speed_mode) {
+            if (!wled_adjust_speed_percent(delta * SPEED_STEP_PERCENT))
+                Serial.println("[WLED] Speed unavailable; waiting for segment 0 state");
         } else {
             brightness = constrain(brightness + delta * BRIGHTNESS_STEP, BRIGHTNESS_MIN, BRIGHTNESS_MAX);
             ui_set_brightness(brightness);
@@ -323,6 +329,14 @@ void loop() {
         ui_set_arc_color(r, g, b);
     }
 
+    if (speed_mode) {
+        int speed = wled_get_speed();
+        if (speed != displayed_speed) {
+            displayed_speed = speed;
+            ui_set_speed_mode(true, speed);
+        }
+    }
+
     ui_update();
     ui_set_touch(touch_x, touch_y, now_pressed);
 
@@ -349,28 +363,30 @@ void loop() {
 
     // --- Touch hit-testing on rising edge ---
     // Coordinate-based button handling — bypasses broken LVGL event routing.
-    // Wedge buttons: quadrant within inner circle (r < 95px from center).
+    // Six buttons: two columns and three rows within the inner circle.
     // Back button on sub-screens: 90×35, bottom-mid, 20px up → (75–165, 185–220)
     if (rising_edge) {
         int px = touch_x, py = touch_y;
         switch (ui_current_screen()) {
             case UI_SCREEN_MAIN: {
                 float tdx = px - 120.0f, tdy = py - 120.0f;
-                if (tdx * tdx + tdy * tdy <= 22.0f * 22.0f) {
-                    ui_goto_devices();
-                    break;
-                }
                 if (tdx * tdx + tdy * tdy < 95.0f * 95.0f) {
-                    if      (tdx < 0 && tdy < 0)
-                        wled_set_white();
-                    else if (tdx >= 0 && tdy < 0) {
-                        wled_set_color();
-                        ui_goto_color();
+                    if (tdy < -31.0f) {
+                        if (tdx < 0) wled_set_white();
+                        else {
+                            wled_set_color();
+                            ui_goto_color();
+                        }
+                    } else if (tdy < 31.0f) {
+                        if (tdx < 0) ui_goto_presets();
+                        else ui_goto_effects();
+                    } else if (tdx < 0) {
+                        ui_goto_devices();
+                    } else {
+                        speed_mode = !speed_mode;
+                        displayed_speed = speed_mode ? wled_get_speed() : -2;
+                        ui_set_speed_mode(speed_mode, displayed_speed);
                     }
-                    else if (tdx < 0 && tdy >= 0)
-                        ui_goto_presets();
-                    else
-                        ui_goto_effects();
                 }
                 break;
             }

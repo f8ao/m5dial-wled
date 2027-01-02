@@ -57,6 +57,8 @@ static bool return_to_main_after_scan = false;
 /* --- Main screen widgets --- */
 static lv_obj_t *brightness_arc;
 static lv_obj_t *pct_label;
+static bool speed_mode = false;
+static int displayed_brightness = 128;
 static lv_obj_t *wifi_status_label;
 static bool wifi_status_visible = false;
 static bool wifi_status_layout_devices = false;
@@ -184,12 +186,39 @@ static void generate_star_icon() {
     }
 }
 
-/* --- Wedge buttons canvas renderer ---
-   200×200, centered on the 240×240 display (offset 20,20).
-   Canvas center = (100,100). Inner circle radius = 95px (arc outer 110 − 15px width).
-   Inner circle: 4 pie-wedge quadrants with icons.
-   Outer area: screen bg so arc ring shows through when arc is rendered on top.
-*/
+static bool near_line(int x, int y, int x1, int y1, int x2, int y2) {
+    float dx = x2 - x1, dy = y2 - y1;
+    float t = ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy);
+    t = constrain(t, 0.0f, 1.0f);
+    float ex = x - (x1 + t * dx), ey = y - (y1 + t * dy);
+    return ex * ex + ey * ey <= 2.2f * 2.2f;
+}
+
+static lv_color_t extra_icon_pixel(bool speed, int x, int y) {
+    lv_color_t bg = lv_color_hex(0x1E1E1E);
+    if (!speed) {
+        int dx = x - 22, dy = y - 36;
+        float radius = sqrtf(dx * dx + dy * dy);
+        bool wifi = (dy < 0 && abs(dx) <= -dy &&
+                     (fabsf(radius - 25) < 2 || fabsf(radius - 16) < 2 ||
+                      fabsf(radius - 7) < 2)) ||
+                    (dx * dx + dy * dy <= 9);
+        return wifi ? lv_color_hex(0x57B8FF) : bg;
+    }
+    int hx = x - 28, hy = y - 7;
+    bool runner = hx * hx + hy * hy <= 16 ||
+                  near_line(x, y, 24, 13, 19, 24) ||
+                  near_line(x, y, 24, 15, 30, 20) ||
+                  near_line(x, y, 30, 20, 36, 20) ||
+                  near_line(x, y, 23, 16, 16, 18) ||
+                  near_line(x, y, 16, 18, 12, 24) ||
+                  near_line(x, y, 19, 24, 27, 29) ||
+                  near_line(x, y, 27, 29, 31, 37) ||
+                  near_line(x, y, 19, 24, 15, 32) ||
+                  near_line(x, y, 15, 32, 8, 36);
+    return runner ? lv_color_white() : bg;
+}
+
 static void draw_buttons_canvas() {
     const int W = 200, H = 200;
     const int CX = 100, CY = 100;
@@ -198,15 +227,10 @@ static void draw_buttons_canvas() {
     lv_color_t col_bg  = lv_color_hex(0x111111);
     lv_color_t col_btn = lv_color_hex(0x1E1E1E);
 
-    // Icon top-left corners in canvas coords.
-    // Icon size 44×44, centers pushed ±38px from canvas center (100,100).
-    // → icon TL = center - 22: (62-22)=40 and (138-22)=116.
-    // q=0 TL(dx<0,dy<0)=white  q=1 TR(dx≥0,dy<0)=rainbow
-    // q=2 BL(dx<0,dy≥0)=bookmark  q=3 BR(dx≥0,dy≥0)=star
-    const int icon_x0[4] = { 40, 116,  40, 116 };
-    const int icon_y0[4] = { 40,  40, 116, 116 };
+    const int icon_x0[2] = { 44, 124 };
+    const int icon_y0[3] = { 22, 84, 146 };
     lv_color_t *icon_buf[4] = { white_icon_buf, rainbow_icon_buf,
-                                 bookmark_icon_buf, star_icon_buf };
+                                bookmark_icon_buf, star_icon_buf };
 
     for (int py = 0; py < H; py++) {
         for (int px = 0; px < W; px++) {
@@ -217,18 +241,23 @@ static void draw_buttons_canvas() {
                 buttons_canvas_buf[py * W + px] = col_bg;
                 continue;
             }
-            // Thin dividing cross between quadrants
-            if (fabsf(dx) < 1.5f || fabsf(dy) < 1.5f) {
+            if (fabsf(dx) < 1.5f || fabsf(dy + 31.0f) < 1.5f ||
+                fabsf(dy - 31.0f) < 1.5f) {
                 buttons_canvas_buf[py * W + px] = col_bg;
                 continue;
             }
-            int q = (dx >= 0.0f ? 1 : 0) | (dy >= 0.0f ? 2 : 0);
-            int ix = px - icon_x0[q];
-            int iy = py - icon_y0[q];
-            if (ix >= 0 && ix < 44 && iy >= 0 && iy < 44)
-                buttons_canvas_buf[py * W + px] = icon_buf[q][iy * 44 + ix];
-            else
+            int col = dx >= 0.0f ? 1 : 0;
+            int row = dy < -31.0f ? 0 : dy < 31.0f ? 1 : 2;
+            int ix = px - icon_x0[col];
+            int iy = py - icon_y0[row];
+            if (ix >= 0 && ix < 32 && iy >= 0 && iy < 32) {
+                int icon_x = ix * 44 / 32, icon_y = iy * 44 / 32;
+                buttons_canvas_buf[py * W + px] = row == 2
+                    ? extra_icon_pixel(col == 1, icon_x, icon_y)
+                    : icon_buf[row * 2 + col][icon_y * 44 + icon_x];
+            } else {
                 buttons_canvas_buf[py * W + px] = col_btn;
+            }
         }
     }
 }
@@ -397,17 +426,6 @@ static void build_main_screen() {
     lv_obj_set_style_text_color(pct_label, lv_color_hex(0x666666), 0);
     lv_obj_align(pct_label, LV_ALIGN_BOTTOM_MID, 0, -8);
 
-    lv_obj_t *devices_btn = lv_btn_create(main_screen);
-    lv_obj_set_size(devices_btn, 44, 44);
-    lv_obj_center(devices_btn);
-    lv_obj_set_style_bg_color(devices_btn, lv_color_hex(0x333333), 0);
-    lv_obj_set_style_radius(devices_btn, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_pad_all(devices_btn, 0, 0);
-    lv_obj_t *devices_label = lv_label_create(devices_btn);
-    lv_label_set_text(devices_label, LV_SYMBOL_WIFI);
-    lv_obj_set_style_text_font(devices_label, &lv_font_montserrat_32, 0);
-    lv_obj_set_style_text_color(devices_label, lv_color_hex(0x57B8FF), 0);
-    lv_obj_center(devices_label);
 }
 
 // Render the HSV color wheel into colorwheel_pixels[].
@@ -828,10 +846,31 @@ void ui_set_touch(int x, int y, bool pressed) {
 }
 
 void ui_set_brightness(int value) {
-    int pct = (value * 100) / 255;
-    lv_arc_set_value(brightness_arc, value);
+    displayed_brightness = value;
     lv_arc_set_value(color_arc, value);
-    lv_label_set_text_fmt(pct_label, "%d%%", pct);
+    if (!speed_mode) {
+        lv_arc_set_value(brightness_arc, value);
+        lv_label_set_text_fmt(pct_label, "%d%%", (value * 100) / 255);
+    }
+    lv_refr_now(NULL);
+}
+
+void ui_set_speed_mode(bool enabled, int speed) {
+    speed_mode = enabled;
+    if (enabled) {
+        lv_obj_set_style_text_font(pct_label, &lv_font_montserrat_12, 0);
+        lv_obj_align(pct_label, LV_ALIGN_BOTTOM_MID, 0, -20);
+        lv_arc_set_value(brightness_arc, speed >= 0 ? speed : 0);
+        if (speed >= 0)
+            lv_label_set_text_fmt(pct_label, "%d%%", speed_to_percent(speed));
+        else
+            lv_label_set_text(pct_label, "--");
+    } else {
+        lv_obj_set_style_text_font(pct_label, &lv_font_montserrat_14, 0);
+        lv_obj_align(pct_label, LV_ALIGN_BOTTOM_MID, 0, -8);
+        lv_arc_set_value(brightness_arc, displayed_brightness);
+        lv_label_set_text_fmt(pct_label, "%d%%", (displayed_brightness * 100) / 255);
+    }
     lv_refr_now(NULL);
 }
 

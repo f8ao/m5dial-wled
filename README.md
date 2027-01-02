@@ -8,11 +8,18 @@ A physical rotary controller for [WLED](https://kno.wled.ge/) built on the M5 St
 |---|---|---|
 | ![Main Screen](images/Main%20Screen.jpeg) | ![Color Select](images/Color%20Select%20Screen.jpeg) | ![Effects Select](images/Effects%20Select%20Screen.jpeg) |
 
-The main screen shows brightness as an arc and quick-access icons for color, presets, white mode, and power. The color screen fills the round display with an HSV wheel. The effects and presets screens use a scrollable list — rotate the dial to scroll, press to apply.
+The main screen has six icons in three rows: white, color, presets, effects,
+Wi-Fi and speed. Tap the running-man icon to switch the dial and arc between
+brightness to effect speed; tap it again to return to brightness. The speed 
+percentage appears at the bottom, and each dial step changes it by 5 percentage
+points, clamped to 5–100%. Some effects do not use speed. Press the dial for 
+power. The color screen fills the round display with an HSV wheel. The effects
+and presets screens use a scrollable list — rotate the dial to scroll, press
+to apply.
 
 ## Features
 
-- Rotary encoder controls brightness
+- Rotary encoder controls brightness or effect speed
 - Round touchscreen UI with Main, Color, Effects, Presets, and Devices screens
 - Effects and presets fetched live from your WLED device
 - Discover and select WLED devices on the connected network
@@ -68,7 +75,7 @@ message for one second.
 Turn the dial to choose a device, then press it or tap **Connect**. The controls
 open after the connection is saved. Tap **Scan** to search again without
 connecting, or **Back** to return to the controls. If a scan is in progress,
-Back returns after discovery finishes. The central Wi-Fi icon on the main
+Back returns after discovery finishes. The Wi-Fi icon on the main
 screen also opens the device list and starts a scan if there are no cached
 results. The selected device's hostname, IP address, and port are saved after
 a successful connection.

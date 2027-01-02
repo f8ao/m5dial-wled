@@ -7,6 +7,7 @@ void ui_init();
 void ui_update();
 void ui_set_bg_color(uint32_t hex);
 void ui_set_brightness(int value);
+void ui_set_speed_mode(bool enabled, int speed);
 void ui_set_arc_color(uint8_t r, uint8_t g, uint8_t b);
 void ui_set_touch(int x, int y, bool pressed);
 void ui_set_wifi_status(const char *message);

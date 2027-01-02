@@ -44,6 +44,20 @@ bool wled_recheck_after_wifi();
 bool wled_wifi_recheck_succeeded();
 void wled_toggle();
 void wled_set_brightness(uint8_t brightness);
+
+inline int speed_to_percent(int speed) {
+    return (speed * 100 + 127) / 255;
+}
+
+inline int adjust_speed_percent(int speed, int delta) {
+    int percent = speed_to_percent(speed) + delta;
+    if (percent < 10) percent = 10;
+    if (percent > 100) percent = 100;
+    return (percent * 255 + 50) / 100;
+}
+
+int wled_get_speed();
+bool wled_adjust_speed_percent(int delta);
 void wled_set_power(bool on);
 void wled_send_raw(const char *json);
 void wled_set_white();
