@@ -40,7 +40,7 @@ static bool     startup_connecting = false;
 static uint32_t startup_started_ms = 0;
 static const uint32_t STARTUP_CONNECT_TIMEOUT_MS = 10000;
 static const uint32_t WIFI_RECOVERY_TIMEOUT_MS = 10000;
-static const uint32_t WIFI_RECONNECT_INTERVAL_MS = 3000;
+static const uint32_t WIFI_RECONNECT_INTERVAL_MS = 5000;
 static const uint32_t WIFI_CHECK_INTERVAL_MS = 5000;
 static uint32_t last_wifi_check_ms = 0;
 static uint32_t last_wifi_reconnect_ms = 0;
@@ -114,7 +114,7 @@ static void check_wifi() {
         wled_scan_status_t scan_status;
         wled_get_scan_status(&scan_status);
         if (scan_status.state == WLED_SCAN_WIFI_DISCONNECTED)
-            ui_set_device_status("Wi-Fi back... press on scan");
+            ui_set_device_status("Wi-Fi back...");
     }
 }
 
