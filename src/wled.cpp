@@ -16,6 +16,7 @@ static volatile bool has_pending_raw  = false;
 static TaskHandle_t  wled_task_handle = NULL;
 static portMUX_TYPE data_lock = portMUX_INITIALIZER_UNLOCKED;
 static wled_scan_result_t scan_result = {};
+static wled_scan_result_t scan_working_result = {};
 static bool scan_requested = false;
 static bool select_requested = false;
 static bool wifi_recheck_requested = false;
@@ -28,8 +29,9 @@ static char active_device_name[64] = {};
 static uint16_t active_port = 80;
 static const uint8_t WIFI_CONNECT_ATTEMPTS = 6;
 static const uint32_t WIFI_CONNECT_RETRY_INTERVAL_MS = 500;
-static const uint32_t DISCOVERY_TIMEOUT_MS = 10000;
+static const uint32_t DISCOVERY_TIMEOUT_MS = 8000;
 static const uint32_t DISCOVERY_RESOLVE_TIMEOUT_MS = 2000;
+static const uint32_t DISCOVERY_HTTP_TIMEOUT_MS = 5000;
 
 static void set_scan_state(wled_scan_state_t state, const char *message) {
     portENTER_CRITICAL(&data_lock);
@@ -82,6 +84,14 @@ void wled_get_scan_result(wled_scan_result_t *result) {
     portEXIT_CRITICAL(&data_lock);
 }
 
+void wled_get_scan_status(wled_scan_status_t *status) {
+    portENTER_CRITICAL(&data_lock);
+    status->state = scan_result.state;
+    status->count = scan_result.count;
+    status->revision = scan_result.revision;
+    portEXIT_CRITICAL(&data_lock);
+}
+
 bool wled_recheck_after_wifi() {
     portENTER_CRITICAL(&data_lock);
     TaskHandle_t task = wled_task_handle;
@@ -103,13 +113,18 @@ bool wled_wifi_recheck_succeeded() {
     return connected;
 }
 
+static const mdns_ip_addr_t *find_ipv4_address(const mdns_ip_addr_t *address) {
+    while (address && address->addr.type != MDNS_IP_PROTOCOL_V4) address = address->next;
+    return address;
+}
+
 static bool resolve_wled_service(const mdns_result_t *item, wled_device_t &device) {
     mdns_result_t *resolved = nullptr;
     const mdns_result_t *details = item;
-    const mdns_ip_addr_t *item_addr = item->addr;
-    while (item_addr && item_addr->addr.type != MDNS_IP_PROTOCOL_V4) item_addr = item_addr->next;
-    if ((!item->port || (!item_addr && (!item->hostname || !item->hostname[0]))) &&
-        item->instance_name && item->instance_name[0]) {
+    const mdns_ip_addr_t *item_address = find_ipv4_address(item->addr);
+    bool needs_service_lookup = !item->port ||
+                                (!item_address && (!item->hostname || !item->hostname[0]));
+    if (needs_service_lookup && item->instance_name && item->instance_name[0]) {
         esp_err_t error = mdns_query_srv(item->instance_name, "_wled", "_tcp",
                                          DISCOVERY_RESOLVE_TIMEOUT_MS, &resolved);
         if (error == ESP_OK && resolved)
@@ -121,12 +136,11 @@ static bool resolve_wled_service(const mdns_result_t *item, wled_device_t &devic
 
     uint16_t port = details->port ? details->port : item->port;
     const char *hostname = details->hostname && details->hostname[0] ? details->hostname : item->hostname;
-    const mdns_ip_addr_t *addr = details->addr;
-    while (addr && addr->addr.type != MDNS_IP_PROTOCOL_V4) addr = addr->next;
-    if (!addr) addr = item_addr;
+    const mdns_ip_addr_t *address = find_ipv4_address(details->addr);
+    if (!address) address = item_address;
     esp_ip4_addr_t ip = {};
-    if (addr) {
-        ip = addr->addr.u_addr.ip4;
+    if (address) {
+        ip = address->addr.u_addr.ip4;
     } else if (hostname && hostname[0]) {
         esp_err_t error = mdns_query_a(hostname, DISCOVERY_RESOLVE_TIMEOUT_MS, &ip);
         if (error != ESP_OK)
@@ -135,11 +149,11 @@ static bool resolve_wled_service(const mdns_result_t *item, wled_device_t &devic
 
     bool valid = port != 0 && ip.addr != 0;
     if (valid) {
-        String address = IPAddress(ip.addr).toString();
+        String address_string = IPAddress(ip.addr).toString();
         const char *name = item->instance_name && item->instance_name[0] ? item->instance_name
-                         : hostname && hostname[0] ? hostname : address.c_str();
+                         : hostname && hostname[0] ? hostname : address_string.c_str();
         strlcpy(device.name, name, sizeof(device.name));
-        strlcpy(device.address, address.c_str(), sizeof(device.address));
+        strlcpy(device.address, address_string.c_str(), sizeof(device.address));
         device.port = port;
     } else {
         Serial.printf("[WLED] Skipping unresolved service %s\n",
@@ -149,7 +163,39 @@ static bool resolve_wled_service(const mdns_result_t *item, wled_device_t &devic
     return valid;
 }
 
-static bool scan_wled_services(wled_scan_result_t &result) {
+static bool is_wled_api_available(const wled_device_t &device) {
+    char url[64];
+    snprintf(url, sizeof(url), "http://%s:%u/win", device.address, device.port);
+
+    HTTPClient http;
+    http.setConnectTimeout(DISCOVERY_HTTP_TIMEOUT_MS);
+    http.setTimeout(DISCOVERY_HTTP_TIMEOUT_MS);
+    if (!http.begin(url)) {
+        Serial.printf("[WLED] Could not query discovery candidate %s:%u\n",
+                      device.address, device.port);
+        return false;
+    }
+
+    int code = http.GET();
+    http.end();
+    if (code < 200 || code >= 300) {
+        Serial.printf("[WLED] API check failed for %s:%u (%d)\n",
+                      device.address, device.port, code);
+        return false;
+    }
+    return true;
+}
+
+static bool is_duplicate_device(const wled_scan_result_t &result, const wled_device_t &device) {
+    for (int i = 0; i < result.count; i++) {
+        if (strcmp(device.address, result.devices[i].address) == 0 &&
+            device.port == result.devices[i].port)
+            return true;
+    }
+    return false;
+}
+
+static bool scan_wled_devices(wled_scan_result_t &result) {
     mdns_result_t *found = nullptr;
     esp_err_t error = mdns_query_ptr("_wled", "_tcp", DISCOVERY_TIMEOUT_MS, WLED_MAX_DEVICES, &found);
     if (error != ESP_OK) {
@@ -162,12 +208,7 @@ static bool scan_wled_services(wled_scan_result_t &result) {
          WiFi.status() == WL_CONNECTED; item = item->next) {
         wled_device_t device = {};
         if (!resolve_wled_service(item, device)) continue;
-        bool duplicate = false;
-        for (int j = 0; j < result.count; j++)
-            if (strcmp(device.address, result.devices[j].address) == 0 &&
-                device.port == result.devices[j].port)
-                duplicate = true;
-        if (duplicate) continue;
+        if (is_duplicate_device(result, device) || !is_wled_api_available(device)) continue;
         result.devices[result.count++] = device;
     }
     if (found) mdns_query_results_free(found);
@@ -191,8 +232,8 @@ static void scan_devices() {
         }
         mdns_started = true;
     }
-    wled_scan_result_t result = {};
-    bool query_ok = scan_wled_services(result);
+    memset(&scan_working_result, 0, sizeof(scan_working_result));
+    bool query_ok = scan_wled_devices(scan_working_result);
     if (WiFi.status() != WL_CONNECTED) {
         set_scan_state(WLED_SCAN_WIFI_DISCONNECTED, "Wi-Fi disconnected");
         return;
@@ -202,14 +243,14 @@ static void scan_devices() {
         return;
     }
     portENTER_CRITICAL(&data_lock);
-    scan_result.count = result.count;
-    memcpy(scan_result.devices, result.devices, sizeof(result.devices));
+    scan_result.count = scan_working_result.count;
+    memcpy(scan_result.devices, scan_working_result.devices, sizeof(scan_working_result.devices));
     scan_result.state = WLED_SCAN_READY;
-    strlcpy(scan_result.message, result.count ? "Turn dial, press to select" : "No WLED devices found",
+    strlcpy(scan_result.message, scan_working_result.count ? "Turn dial, press to select" : "No WLED devices found",
             sizeof(scan_result.message));
     scan_result.revision++;
     portEXIT_CRITICAL(&data_lock);
-    Serial.printf("[WLED] Discovery found %d devices\n", result.count);
+    Serial.printf("[WLED] Discovery found %d devices\n", scan_working_result.count);
 }
 
 // Last-used RGB color (used by wled_set_color to restore at full value).

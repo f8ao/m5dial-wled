@@ -596,7 +596,9 @@ static void refresh_device_labels() {
     ui_set_device_status(status);
 
     int visible_rows = 5 - (connected ? 1 : 0) - (selecting ? 1 : 0);
-    int row_y = DEVICE_ROW_Y + status_spacing + (connected ? DEVICE_ROW_HEIGHT : 0);
+    int displayed_rows = device_results.count < visible_rows ? device_results.count : visible_rows;
+    int row_y = DEVICE_ROW_Y + status_spacing + (connected ? DEVICE_ROW_HEIGHT : 0) +
+                (visible_rows - displayed_rows) * DEVICE_ROW_HEIGHT / 2;
     int start = 0;
     int selected_row = 0;
     if (device_results.count > 0) {
@@ -865,9 +867,9 @@ ui_screen_t ui_current_screen() {
 
 void ui_goto_main()  {
     if (lv_scr_act() == devices_screen) {
-        wled_scan_result_t result;
-        wled_get_scan_result(&result);
-        if (result.state == WLED_SCAN_RUNNING) {
+        wled_scan_status_t status;
+        wled_get_scan_status(&status);
+        if (status.state == WLED_SCAN_RUNNING) {
             return_to_main_after_scan = true;
             return;
         }

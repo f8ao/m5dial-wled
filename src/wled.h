@@ -2,7 +2,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-static const int WLED_MAX_DEVICES = 20;
+static const int WLED_MAX_DEVICES = 50;
 
 enum wled_scan_state_t {
     WLED_SCAN_IDLE, WLED_SCAN_RUNNING, WLED_SCAN_READY,
@@ -24,9 +24,16 @@ struct wled_scan_result_t {
     uint32_t revision;
 };
 
+struct wled_scan_status_t {
+    wled_scan_state_t state;
+    int count;
+    uint32_t revision;
+};
+
 bool wled_start_scan();
 bool wled_select_device(int index);
 void wled_get_scan_result(wled_scan_result_t *result);
+void wled_get_scan_status(wled_scan_status_t *status);
 
 bool wled_init();
 bool wled_connected();

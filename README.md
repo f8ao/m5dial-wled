@@ -54,9 +54,10 @@ At boot, the dial tries to connect to the saved device. If its WLED WebSocket
 connects, the controls open automatically after a two-second delay (and after
 any ongoing scan finishes). If there is no saved device, or the saved device
 doesn't connect within 10 seconds after initialization, the dial searches for
-`_wled._tcp` services over mDNS, like the standalone WLED scanner.
-The mDNS query waits up to 10 seconds, with up to 2 seconds per additional
-service or hostname resolution if needed.
+`_wled._tcp` services over mDNS, then verifies each candidate with `GET /win`.
+Only HTTP success responses are listed. The mDNS query waits up to 8 seconds;
+resolving incomplete service details can add up to 2 seconds per query, and
+each HTTP check has a five-second timeout.
 The initial Wi-Fi connection wait is up to 3 seconds. When the Wi-Fi status
 shows **“WiFi Reconnecting…”** or **“Wi-Fi error”**, the dial requests a
 reconnect immediately, then every 3 seconds while disconnected. When Wi-Fi
@@ -72,7 +73,7 @@ results. The selected device's hostname, IP address, and port are saved after
 a successful connection.
 If its IP address changes, go to the scan WLED Devices screen and scan, then
 select it again. Discovery requires mDNS multicast on the local network and shows
-up to 20 devices. The device screen shows each discovered service name, falling
+up to 50 devices. The device screen shows each discovered service name, falling
 back to hostname or IP address.
 After a scan, the connected device is highlighted when it appears in the list.
 While a device is connected, its name appears on a separate line and four

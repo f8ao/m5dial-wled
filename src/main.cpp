@@ -108,9 +108,9 @@ static void check_wifi() {
     }
     if (status == WL_CONNECTED && !wifi_recovery_pending &&
         ui_current_screen() == UI_SCREEN_DEVICES) {
-        wled_scan_result_t result;
-        wled_get_scan_result(&result);
-        if (result.state == WLED_SCAN_WIFI_DISCONNECTED)
+        wled_scan_status_t scan_status;
+        wled_get_scan_status(&scan_status);
+        if (scan_status.state == WLED_SCAN_WIFI_DISCONNECTED)
             ui_set_device_status("Wi-Fi back... press on scan");
     }
 }
@@ -154,11 +154,11 @@ static void check_main_screen_after_connection() {
 
 static void check_scan_alert() {
     static uint32_t previous_revision = 0;
-    wled_scan_result_t result;
-    wled_get_scan_result(&result);
-    if (result.revision == previous_revision) return;
-    previous_revision = result.revision;
-    if (result.state == WLED_SCAN_READY && result.count == 0 &&
+    wled_scan_status_t status;
+    wled_get_scan_status(&status);
+    if (status.revision == previous_revision) return;
+    previous_revision = status.revision;
+    if (status.state == WLED_SCAN_READY && status.count == 0 &&
         WiFi.status() == WL_CONNECTED)
         beep_alert();
 }
