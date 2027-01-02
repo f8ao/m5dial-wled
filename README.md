@@ -1,6 +1,8 @@
 # M5 Dial WLED Controller
 
-A physical rotary controller for [WLED](https://kno.wled.ge/) built on the M5 Stack Dial. Use the dial to control brightness, colors, effects, and presets on your WLED lighting — no phone required.
+A physical rotary controller for [WLED](https://kno.wled.ge/) built on the M5 Stack Dial.
+Use the dial to control brightness, colors, effects, presets, wled devices and speed
+on your WLED lighting — no phone required.
 
 ## Screenshots
 
