@@ -2,7 +2,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-static const int WLED_MAX_DEVICES = 50;
+static const int WLED_MAX_DEVICES = 100;
 
 enum wled_scan_state_t {
     WLED_SCAN_IDLE, WLED_SCAN_RUNNING, WLED_SCAN_READY,
@@ -28,17 +28,18 @@ struct wled_scan_status_t {
     wled_scan_state_t state;
     int count;
     uint32_t revision;
+    char message[64];
 };
 
 bool wled_start_scan();
 bool wled_select_device(int index);
-void wled_get_scan_result(wled_scan_result_t *result);
 void wled_get_scan_status(wled_scan_status_t *status);
+bool wled_get_scan_device(int index, wled_device_t *device);
 
 bool wled_init();
 bool wled_connected();
 bool wled_get_connected_device_name(char *name, size_t size);
-bool wled_is_connected_device(const wled_device_t *device);
+int wled_get_connected_device_index();
 bool wled_recheck_after_wifi();
 bool wled_wifi_recheck_succeeded();
 void wled_toggle();

@@ -16,7 +16,7 @@ static volatile bool has_pending_raw  = false;
 static TaskHandle_t  wled_task_handle = NULL;
 static portMUX_TYPE data_lock = portMUX_INITIALIZER_UNLOCKED;
 static wled_scan_result_t scan_result = {};
-static wled_scan_result_t scan_working_result = {};
+static int scan_working_count = 0;
 static bool scan_requested = false;
 static bool select_requested = false;
 static bool wifi_recheck_requested = false;
@@ -49,6 +49,7 @@ bool wled_start_scan() {
     if (available) {
         scan_requested = true;
         scan_result.count = 0;
+        scan_working_count = 0;
         scan_result.state = WLED_SCAN_RUNNING;
         strlcpy(scan_result.message, "Scanning...", sizeof(scan_result.message));
         scan_result.revision++;
@@ -78,18 +79,21 @@ bool wled_select_device(int index) {
     return available;
 }
 
-void wled_get_scan_result(wled_scan_result_t *result) {
-    portENTER_CRITICAL(&data_lock);
-    *result = scan_result;
-    portEXIT_CRITICAL(&data_lock);
-}
-
 void wled_get_scan_status(wled_scan_status_t *status) {
     portENTER_CRITICAL(&data_lock);
     status->state = scan_result.state;
     status->count = scan_result.count;
     status->revision = scan_result.revision;
+    strlcpy(status->message, scan_result.message, sizeof(status->message));
     portEXIT_CRITICAL(&data_lock);
+}
+
+bool wled_get_scan_device(int index, wled_device_t *device) {
+    portENTER_CRITICAL(&data_lock);
+    bool available = device && index >= 0 && index < scan_result.count;
+    if (available) *device = scan_result.devices[index];
+    portEXIT_CRITICAL(&data_lock);
+    return available;
 }
 
 bool wled_recheck_after_wifi() {
@@ -242,7 +246,7 @@ static bool is_wled_api_available(const wled_device_t &device) {
 }
 
 static bool is_duplicate_device(const wled_scan_result_t &result, const wled_device_t &device) {
-    for (int i = 0; i < result.count; i++) {
+    for (int i = 0; i < scan_working_count; i++) {
         if (strcmp(device.address, result.devices[i].address) == 0 &&
             device.port == result.devices[i].port)
             return true;
@@ -259,12 +263,12 @@ static bool scan_wled_devices(wled_scan_result_t &result) {
         return false;
     }
 
-    for (mdns_result_t *item = found; item && result.count < WLED_MAX_DEVICES &&
+    for (mdns_result_t *item = found; item && scan_working_count < WLED_MAX_DEVICES &&
          WiFi.status() == WL_CONNECTED; item = item->next) {
         wled_device_t device = {};
         if (!resolve_wled_service(item, device)) continue;
         if (is_duplicate_device(result, device) || !is_wled_api_available(device)) continue;
-        result.devices[result.count++] = device;
+        result.devices[scan_working_count++] = device;
     }
     if (found) mdns_query_results_free(found);
     return true;
@@ -287,9 +291,12 @@ static void scan_devices() {
         }
         mdns_started = true;
     }
-    memset(&scan_working_result, 0, sizeof(scan_working_result));
-    bool query_ok = scan_wled_devices(scan_working_result);
+    bool query_ok = scan_wled_devices(scan_result);
     if (WiFi.status() != WL_CONNECTED) {
+        portENTER_CRITICAL(&data_lock);
+        scan_result.count = 0;
+        scan_working_count = 0;
+        portEXIT_CRITICAL(&data_lock);
         set_scan_state(WLED_SCAN_WIFI_DISCONNECTED, "Wi-Fi disconnected");
         return;
     }
@@ -298,14 +305,13 @@ static void scan_devices() {
         return;
     }
     portENTER_CRITICAL(&data_lock);
-    scan_result.count = scan_working_result.count;
-    memcpy(scan_result.devices, scan_working_result.devices, sizeof(scan_working_result.devices));
+    scan_result.count = scan_working_count;
     scan_result.state = WLED_SCAN_READY;
-    strlcpy(scan_result.message, scan_working_result.count ? "Turn dial, press to select" : "No WLED devices found",
+    strlcpy(scan_result.message, scan_working_count ? "Turn dial, press to select" : "No WLED devices found",
             sizeof(scan_result.message));
     scan_result.revision++;
     portEXIT_CRITICAL(&data_lock);
-    Serial.printf("[WLED] Discovery found %d devices\n", scan_working_result.count);
+    Serial.printf("[WLED] Discovery found %d devices\n", scan_working_count);
 }
 
 // Last-used RGB color (used by wled_set_color to restore at full value).
@@ -790,12 +796,20 @@ bool wled_get_connected_device_name(char *name, size_t size) {
     return connected;
 }
 
-bool wled_is_connected_device(const wled_device_t *device) {
+int wled_get_connected_device_index() {
     portENTER_CRITICAL(&data_lock);
-    bool connected = ws_connected && active_port == device->port &&
-                     strcmp(active_host, device->address) == 0;
+    int index = -1;
+    if (ws_connected && scan_result.state == WLED_SCAN_READY) {
+        for (int i = 0; i < scan_result.count; i++) {
+            if (active_port == scan_result.devices[i].port &&
+                strcmp(active_host, scan_result.devices[i].address) == 0) {
+                index = i;
+                break;
+            }
+        }
+    }
     portEXIT_CRITICAL(&data_lock);
-    return connected;
+    return index;
 }
 
 void wled_toggle() {

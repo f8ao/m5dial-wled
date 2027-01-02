@@ -50,7 +50,7 @@ static lv_obj_t *device_action_buttons[2];
 static const int DEVICE_ROW_Y = 86;
 static const int DEVICE_ROW_HEIGHT = 18;
 static int device_cursor = 0;
-static wled_scan_result_t device_results = {};
+static wled_scan_status_t device_scan_status = {};
 static bool focus_connected_on_scan = false;
 static bool return_to_main_after_scan = false;
 
@@ -569,17 +569,13 @@ static void build_effects_screen() {
 }
 
 static int connected_device_index() {
-    if (device_results.state != WLED_SCAN_READY) return -1;
-    for (int i = 0; i < device_results.count; i++) {
-        if (wled_is_connected_device(&device_results.devices[i])) return i;
-    }
-    return -1;
+    return wled_get_connected_device_index();
 }
 
 static void refresh_device_labels() {
     char connected_name[64];
     bool connected = wled_get_connected_device_name(connected_name, sizeof(connected_name));
-    bool selecting = device_results.state == WLED_SCAN_SELECTING;
+    bool selecting = device_scan_status.state == WLED_SCAN_SELECTING;
     int status_spacing = selecting ? DEVICE_ROW_HEIGHT : 0;
     if (connected) {
         lv_label_set_text_fmt(device_connected, "Connected: %s", connected_name);
@@ -589,20 +585,20 @@ static void refresh_device_labels() {
         lv_obj_add_flag(device_connected, LV_OBJ_FLAG_HIDDEN);
     }
 
-    const char *status = device_results.state == WLED_SCAN_SELECTED
+    const char *status = device_scan_status.state == WLED_SCAN_SELECTED
                        ? (connected ? "" : "WLED disconnected")
-                       : device_results.state == WLED_SCAN_READY && device_results.count
-                       ? "" : device_results.message;
+                       : device_scan_status.state == WLED_SCAN_READY && device_scan_status.count
+                       ? "" : device_scan_status.message;
     ui_set_device_status(status);
 
     int visible_rows = 5 - (connected ? 1 : 0) - (selecting ? 1 : 0);
-    int displayed_rows = device_results.count < visible_rows ? device_results.count : visible_rows;
+    int displayed_rows = device_scan_status.count < visible_rows ? device_scan_status.count : visible_rows;
     int row_y = DEVICE_ROW_Y + status_spacing + (connected ? DEVICE_ROW_HEIGHT : 0) +
                 (visible_rows - displayed_rows) * DEVICE_ROW_HEIGHT / 2;
     int start = 0;
     int selected_row = 0;
-    if (device_results.count > 0) {
-        start = constrain(device_cursor - 2, 0, max(0, device_results.count - visible_rows));
+    if (device_scan_status.count > 0) {
+        start = constrain(device_cursor - 2, 0, max(0, device_scan_status.count - visible_rows));
         selected_row = device_cursor - start;
         lv_obj_clear_flag(device_highlight, LV_OBJ_FLAG_HIDDEN);
         lv_obj_align(device_highlight, LV_ALIGN_TOP_MID, 0, row_y + selected_row * DEVICE_ROW_HEIGHT);
@@ -618,8 +614,8 @@ static void refresh_device_labels() {
         lv_obj_clear_flag(device_labels[i], LV_OBJ_FLAG_HIDDEN);
         lv_obj_align(device_labels[i], LV_ALIGN_TOP_MID, 0, row_y + 2 + i * DEVICE_ROW_HEIGHT);
         int idx = start + i;
-        const char *name = idx >= 0 && idx < device_results.count
-                         ? device_results.devices[idx].name : "";
+        wled_device_t device = {};
+        const char *name = wled_get_scan_device(idx, &device) ? device.name : "";
         lv_label_set_text(device_labels[i], name);
         lv_obj_set_style_text_color(device_labels[i],
             lv_color_hex(i == selected_row ? 0x000000 : 0xFFFFFF), 0);
@@ -783,26 +779,26 @@ void ui_update() {
     }
     update_wifi_status_layout();
     if (lv_scr_act() == devices_screen) {
-        uint32_t previous_revision = device_results.revision;
-        wled_get_scan_result(&device_results);
+        uint32_t previous_revision = device_scan_status.revision;
+        wled_get_scan_status(&device_scan_status);
         int connected_index = connected_device_index();
         bool device_connected_now = wled_connected();
-        bool focus_connected = focus_connected_on_scan && device_results.state == WLED_SCAN_READY;
+        bool focus_connected = focus_connected_on_scan && device_scan_status.state == WLED_SCAN_READY;
         if (focus_connected) {
             if (connected_index >= 0) device_cursor = connected_index;
             focus_connected_on_scan = false;
-        } else if (device_results.state != WLED_SCAN_RUNNING) {
+        } else if (device_scan_status.state != WLED_SCAN_RUNNING) {
             focus_connected_on_scan = false;
         }
-        if (previous_revision != device_results.revision || focus_connected ||
+        if (previous_revision != device_scan_status.revision || focus_connected ||
             connected_index != displayed_connected_device ||
             device_connected_now != displayed_device_connected) {
-            if (device_cursor >= device_results.count) device_cursor = 0;
+            if (device_cursor >= device_scan_status.count) device_cursor = 0;
             refresh_device_labels();
         }
         displayed_connected_device = connected_index;
         displayed_device_connected = device_connected_now;
-        if (return_to_main_after_scan && device_results.state != WLED_SCAN_RUNNING) {
+        if (return_to_main_after_scan && device_scan_status.state != WLED_SCAN_RUNNING) {
             return_to_main_after_scan = false;
             ui_goto_main();
         }
@@ -882,8 +878,8 @@ void ui_goto_color() { lv_disp_load_scr(color_screen); lv_refr_now(NULL); }
 
 void ui_goto_devices() {
     lv_disp_load_scr(devices_screen);
-    wled_get_scan_result(&device_results);
-    if (device_results.state == WLED_SCAN_IDLE && !device_results.message[0])
+    wled_get_scan_status(&device_scan_status);
+    if (device_scan_status.state == WLED_SCAN_IDLE && !device_scan_status.message[0])
         ui_scan_devices();
     else
         refresh_device_labels();
@@ -897,13 +893,13 @@ void ui_scan_devices() {
         focus_connected_on_scan = true;
     else
         Serial.println("[WLED] Scan already running or task unavailable");
-    wled_get_scan_result(&device_results);
+    wled_get_scan_status(&device_scan_status);
     refresh_device_labels();
 }
 
 void ui_scroll_devices(int delta) {
-    if (device_results.state != WLED_SCAN_READY || device_results.count == 0) return;
-    device_cursor = constrain(device_cursor + delta, 0, device_results.count - 1);
+    if (device_scan_status.state != WLED_SCAN_READY || device_scan_status.count == 0) return;
+    device_cursor = constrain(device_cursor + delta, 0, device_scan_status.count - 1);
     refresh_device_labels();
 }
 
@@ -913,7 +909,7 @@ void ui_select_device() {
 }
 
 bool ui_device_selection_complete() {
-    return lv_scr_act() == devices_screen && device_results.state == WLED_SCAN_SELECTED;
+    return lv_scr_act() == devices_screen && device_scan_status.state == WLED_SCAN_SELECTED;
 }
 
 void ui_goto_presets() {

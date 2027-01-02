@@ -74,7 +74,7 @@ results. The selected device's hostname, IP address, and port are saved after
 a successful connection.
 If its IP address changes, go to the scan WLED Devices screen and scan, then
 select it again. Discovery requires mDNS multicast on the local network and shows
-up to 50 devices. The device screen shows each discovered service name, falling
+up to 100 devices. The device screen shows each discovered service name, falling
 back to hostname or IP address.
 After a scan, the connected device is highlighted when it appears in the list.
 While a device is connected, its name appears on a separate line and four
