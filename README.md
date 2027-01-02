@@ -55,8 +55,9 @@ connects, the controls open automatically after a two-second delay (and after
 any ongoing scan finishes). If there is no saved device, or the saved device
 doesn't connect within 10 seconds after initialization, the dial searches for
 `_wled._tcp` services over mDNS, then verifies each candidate with `GET /win`.
-Only HTTP success responses are listed. The mDNS query waits up to 8 seconds;
-resolving incomplete service details can add up to 2 seconds per query, and
+Only successful responses with a `<vs>` root and numeric `<ac>` and `<fx>`
+fields are listed. The mDNS query waits up to 8 seconds; resolving incomplete
+service details can add up to 2 seconds per query, and
 each HTTP check has a five-second timeout.
 The initial Wi-Fi connection wait is up to 3 seconds. When the Wi-Fi status
 shows **“WiFi Reconnecting…”** or **“Wi-Fi error”**, the dial requests a

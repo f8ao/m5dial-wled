@@ -163,6 +163,53 @@ static bool resolve_wled_service(const mdns_result_t *item, wled_device_t &devic
     return valid;
 }
 
+static bool has_numeric_xml_element(const String &xml, const char *opening_tag,
+                                    const char *closing_tag, int content_start,
+                                    int root_end) {
+    int tag_start = xml.indexOf(opening_tag, content_start);
+    if (tag_start < 0) return false;
+    int value_start = tag_start + strlen(opening_tag);
+    int value_end = xml.indexOf(closing_tag, value_start);
+    if (value_end <= value_start || value_end >= root_end) return false;
+    for (int i = value_start; i < value_end; i++) {
+        char value = xml.charAt(i);
+        if (value < '0' || value > '9') return false;
+    }
+    return true;
+}
+
+static bool is_wled_xml_response(const String &xml) {
+    int root_start = 0;
+    while (root_start < xml.length() &&
+           (xml[root_start] == ' ' || xml[root_start] == '\t' ||
+            xml[root_start] == '\r' || xml[root_start] == '\n'))
+        root_start++;
+
+    if (xml.startsWith("<?xml", root_start)) {
+        int declaration_end = xml.indexOf("?>", root_start);
+        if (declaration_end < 0) return false;
+        root_start = declaration_end + 2;
+        while (root_start < xml.length() &&
+               (xml[root_start] == ' ' || xml[root_start] == '\t' ||
+                xml[root_start] == '\r' || xml[root_start] == '\n'))
+            root_start++;
+    }
+
+    if (!xml.startsWith("<vs>", root_start)) return false;
+    int root_end = xml.indexOf("</vs>", root_start + 4);
+    if (root_end < 0) return false;
+
+    int document_end = root_end + 5;
+    while (document_end < xml.length() &&
+           (xml[document_end] == ' ' || xml[document_end] == '\t' ||
+            xml[document_end] == '\r' || xml[document_end] == '\n'))
+        document_end++;
+
+    return document_end == xml.length() &&
+           has_numeric_xml_element(xml, "<ac>", "</ac>", root_start + 4, root_end) &&
+           has_numeric_xml_element(xml, "<fx>", "</fx>", root_start + 4, root_end);
+}
+
 static bool is_wled_api_available(const wled_device_t &device) {
     char url[64];
     snprintf(url, sizeof(url), "http://%s:%u/win", device.address, device.port);
@@ -177,10 +224,18 @@ static bool is_wled_api_available(const wled_device_t &device) {
     }
 
     int code = http.GET();
-    http.end();
     if (code < 200 || code >= 300) {
+        http.end();
         Serial.printf("[WLED] API check failed for %s:%u (%d)\n",
                       device.address, device.port, code);
+        return false;
+    }
+
+    String response = http.getString();
+    http.end();
+    if (!is_wled_xml_response(response)) {
+        Serial.printf("[WLED] Invalid WLED XML response from %s:%u\n",
+                      device.address, device.port);
         return false;
     }
     return true;
