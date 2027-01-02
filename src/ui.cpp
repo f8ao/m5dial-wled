@@ -676,7 +676,7 @@ static void build_devices_screen() {
 
     for (int i = 0; i < 5; i++) {
         device_labels[i] = lv_label_create(devices_screen);
-        lv_obj_set_style_text_font(device_labels[i], &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_font(device_labels[i], &lv_font_montserrat_12, 0);
         lv_label_set_long_mode(device_labels[i], LV_LABEL_LONG_CLIP);
         lv_obj_set_size(device_labels[i], 190, DEVICE_ROW_HEIGHT);
         lv_obj_align(device_labels[i], LV_ALIGN_TOP_MID, 0, DEVICE_ROW_Y + 2 + i * DEVICE_ROW_HEIGHT);

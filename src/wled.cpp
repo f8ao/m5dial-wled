@@ -29,7 +29,7 @@ static char active_device_name[64] = {};
 static uint16_t active_port = 80;
 static const uint8_t WIFI_CONNECT_ATTEMPTS = 6;
 static const uint32_t WIFI_CONNECT_RETRY_INTERVAL_MS = 500;
-static const uint32_t DISCOVERY_TIMEOUT_MS = 8000;
+static const uint32_t DISCOVERY_TIMEOUT_MS = 10000;
 static const uint32_t DISCOVERY_RESOLVE_TIMEOUT_MS = 2000;
 static const uint32_t DISCOVERY_HTTP_TIMEOUT_MS = 5000;
 

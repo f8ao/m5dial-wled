@@ -44,7 +44,7 @@ static uint32_t last_wifi_reconnect_ms = 0;
 static bool wifi_recovery_pending = false;
 static uint32_t wifi_recovery_started_ms = 0;
 static bool connection_alerted = false;
-static const uint32_t MAIN_SCREEN_CONNECT_DELAY_MS = 2000;
+static const uint32_t MAIN_SCREEN_CONNECT_DELAY_MS = 1200;
 static bool main_screen_after_connect_pending = false;
 static uint32_t main_screen_after_connect_started_ms = 0;
 

@@ -56,7 +56,7 @@ any ongoing scan finishes). If there is no saved device, or the saved device
 doesn't connect within 10 seconds after initialization, the dial searches for
 `_wled._tcp` services over mDNS, then verifies each candidate with `GET /win`.
 Only successful responses with a `<vs>` root and numeric `<ac>` and `<fx>`
-fields are listed. The mDNS query waits up to 8 seconds; resolving incomplete
+fields are listed. The mDNS query waits up to 10 seconds; resolving incomplete
 service details can add up to 2 seconds per query, and
 each HTTP check has a five-second timeout.
 The initial Wi-Fi connection wait is up to 3 seconds. When the Wi-Fi status
@@ -77,8 +77,6 @@ select it again. Discovery requires mDNS multicast on the local network and show
 up to 100 devices. The device screen shows each discovered service name, falling
 back to hostname or IP address.
 After a scan, the connected device is highlighted when it appears in the list.
-While a device is connected, its name appears on a separate line and four
-discovered devices are visible at a time; otherwise, five are visible.
 
 ### 4. Flash to M5 Dial
 
